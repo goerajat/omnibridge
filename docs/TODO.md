@@ -47,10 +47,9 @@ Each was found by reading the code and not by running it.
 - [ ] **iLink 3 and Optiq heartbeats are never driven.** `ILink3Engine.sendHeartbeats()` and
       `OptiqEngine.sendHeartbeats()` have no callers. Confirm by leaving a simulator session
       idle past its keep-alive interval.
-- [ ] **FIX resend ordering.** `processIncomingResendRequest` replays application messages and
-      then always sends one SequenceReset-GapFill numbered `beginSeqNo` with NewSeqNo
-      `endSeqNo`. Check against the FIX session specification and against QuickFIX/J
-      (`ResendRequestTest`, `ResendReplayTest`).
+- [x] **FIX resend ordering.** Confirmed and fixed with `FixSessionResendTest`: the answer
+      now goes out in MsgSeqNum order with correct gap fills, PossDupFlag and OrigSendingTime,
+      is not journalled, and survives a full ring; one gap sends one ResendRequest.
 - [ ] **The `enabled` flag is not enforced.** Confirmed by search: nothing in the engines reads
       it. Reproduce: disable a scheduled session and watch whether it reconnects.
 - [ ] **Possible allocation in `PersistenceMetricsBinder.recordWrite`** (capturing lambda in
@@ -85,9 +84,8 @@ plan tables in the design documents.
 From `docs/DESIGN.md` section 13.
 
 - [ ] OUCH has no SoupBinTCP login or heartbeats; sessions jump straight to logged-in.
-- [ ] `IncomingMessagePool` uses an `ArrayBlockingQueue` on the event loop although one thread
-      uses it.
-- [ ] FIX resend scans the whole journal on the event loop; needs lookup by sequence number.
+- [ ] `ChronicleLogStore` reads the queue from its start for a sequence range and for
+      `getLatest`; the session now asks for the range only, so the store needs the lookup.
 - [ ] OUCH, SBE, admin and metrics modules have no unit tests.
 
 ## 6. Documentation follow-ups

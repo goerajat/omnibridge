@@ -567,6 +567,11 @@ public class TcpChannel {
 }
 ```
 
+A handler that could not claim ring space registers `TcpChannel.setDrainListener(Runnable)`:
+the task runs on the event loop thread at the end of each drain by the loop, when the space
+of the records just written is free again. `FixSession` uses it to continue the answer to a
+ResendRequest that stopped on a full ring, and clears it when the answer is complete.
+
 ### 4.3 Network Event Loop
 
 The event loop manages all I/O operations:

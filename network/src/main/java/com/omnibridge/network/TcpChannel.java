@@ -87,6 +87,7 @@ public class TcpChannel {
     private OutgoingMessageListener outgoingMessageListener;
     private OutgoingFrameHandler outgoingFrameHandler;
     private FrameWrittenListener frameWrittenListener;
+    private Runnable drainListener;
 
     // Progress on the message at the head of the ring: bytes written, and whether it was announced
     private int partialSent;
@@ -296,6 +297,16 @@ public class TcpChannel {
      */
     public void setFrameWrittenListener(FrameWrittenListener listener) {
         this.frameWrittenListener = listener;
+    }
+
+    /**
+     * Set a task run on the event loop thread at the end of each drain by the loop (not of the
+     * drain a commit on the loop thread does itself), or null for none. By then the space of
+     * the records just written is free again, so a sender that stopped on a full ring can
+     * continue from here. Set and cleared on the event loop thread.
+     */
+    public void setDrainListener(Runnable listener) {
+        this.drainListener = listener;
     }
 
     // ==================== Ring Buffer Methods ====================
@@ -517,6 +528,11 @@ public class TcpChannel {
             throw failure;
         }
         setWriteInterest(headNotified);
+
+        Runnable listener = drainListener;
+        if (listener != null) {
+            listener.run();
+        }
     }
 
     private ControlledMessageHandler.Action drainRecord(int msgTypeId, MutableDirectBuffer buffer,
