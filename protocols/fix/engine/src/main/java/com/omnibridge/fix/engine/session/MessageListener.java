@@ -19,10 +19,10 @@ public interface MessageListener {
     /**
      * Called when an application message is received.
      *
-     * <p>IMPORTANT: When message pooling is enabled, the message and any CharSequence
-     * values obtained from it are only valid during this callback. After the callback
-     * returns, the message may be released back to the pool. If you need to retain
-     * any values, copy them to Strings before returning.</p>
+     * <p>IMPORTANT: The message and any CharSequence values obtained from it are only
+     * valid during this callback. The session parses every message into the same instance
+     * and resets it when the callback returns. If you need to retain any values, copy
+     * them to Strings before returning.</p>
      *
      * @param session the session that received the message
      * @param message the received incoming FIX message
