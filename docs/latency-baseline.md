@@ -1149,3 +1149,54 @@ the other hosts:
 - **Cost**: $4.96 per host-hour; the whole stack from apply to destroy ran about 45 minutes.
 - Logs: `logs/aws-latency/20261027-123439` (kernel), `-123741` and `-124052` (fstack), `-124404`
   (kernel).
+
+## AWS: one IncomingFixMessage per session (`98e1ae3` against `a8f4dec`, one m8azn.metal-12xl stack, F-Stack, persistence on, isolated, 20k + 100k at 1,000/s), µs
+
+`FixSession` used to take its incoming message from a 64-deep `ArrayBlockingQueue` pool, FIFO,
+so each message was parsed into the instance last used 64 messages earlier (about 10 KB of
+field index, position table and CharSequence wrappers per instance, 40-odd cache lines touched
+per message, two lock round trips for the poll and the offer). `98e1ae3` parses into one
+instance per session, reset after the callbacks, and shrinks the wrapper pool from 32 to 8.
+Same stack, same host build, three runs of each build back to back (baseline first); the
+baseline tarballs were built from the untouched `a8f4dec` tree before the change and
+redeployed through the pipeline. FIX round trip from the intended send:
+
+| Run | Build | min | p50 | p90 | p99 | p99.9 | p99.99 | max | initiator checks |
+|-----|-------|----:|----:|----:|----:|------:|-------:|----:|------------------|
+| 1 | pool (`a8f4dec`) | 25.97 | 27.73 | 28.75 | 30.83 | 36.6 | 71.7 | 263 | PASS |
+| 2 | pool | 26.10 | 28.43 | 30.10 | 32.35 | 39.9 | 91.8 | 273 | affinity FAIL, preemption WARN |
+| 3 | pool | 26.03 | 27.66 | 28.62 | 30.69 | 37.2 | 87.6 | 198 | preemption WARN |
+| 4 | one message (`98e1ae3`) | 25.98 | 27.73 | 28.82 | 30.96 | 37.7 | 83.2 | 242 | affinity FAIL, preemption WARN |
+| 5 | one message | 25.87 | 27.54 | 28.62 | 30.91 | 38.2 | 100.2 | 718 | preemption WARN |
+| 6 | one message | 25.87 | 27.63 | 28.77 | 31.70 | 39.9 | 94.7 | 260 | preemption WARN |
+
+| | min | p50 | p90 | p99 |
+|---|----:|----:|----:|----:|
+| pool, median of 3 | 26.03 | 27.73 | 28.75 | 30.83 |
+| one message, median of 3 | 25.87 | 27.63 | 28.77 | 30.96 |
+| difference | −0.16 | −0.10 | +0.02 | +0.13 |
+| difference, the two clean runs of each (no affinity FAIL) | −0.13 | −0.11 | +0.01 | +0.55 |
+
+- **The change is worth about 0.1 µs per round trip at min and p50**, the size estimated from
+  the cache lines and locks it removes, and it is at the edge of what this setup resolves: the
+  clean runs of one build agree to 0.07 at p50, and the two builds' p50 differ by 0.10. Nothing
+  above p90 moves beyond run-to-run spread (p99 30.7–32.4 across all six runs, p99.9 37–40).
+  The AMD metal F-Stack figure stands at 27.6–27.7 either way.
+- **Why so little**: each round trip carries one message in each direction through a parse, so
+  the pool cost two acquire/release pairs and the L2 refills of two rotated instances per round
+  trip; on a 5 GHz core with the pool resident in L2 that is ~100 ns. The structures themselves
+  (the 1 KB `Int2IntHashMap` cleared with `Arrays.fill` per message, the `int[256][2]` position
+  table) are unchanged and are the next thing to flatten if the parse is to get cheaper.
+- **Host checks**: runs 2 and 4 report the initiator's event-loop thread with a static allowed
+  mask of `0-2,4-47` while every sample ran on core 3 at 100 % (the thread is pinned by
+  `rte_eal_init`, not by the engine, on F-Stack); the samples show no other runnable task on the
+  core. Run 2 is also the slowest of the six by 0.7 at p50, so the table gives both the
+  three-run medians and the clean pairs. The 1/s involuntary context switch (preemption WARN,
+  exit 1 under `--require-isolation`) is this host's tick, as in every F-Stack run here.
+- **sockperf** read 69 µs in runs 1 and 3, 261 in run 6 and 22–26 in the others with nothing
+  changed between them: the kernel-ENI artefact first seen on this host type (previous section),
+  irrelevant to the FIX numbers, which travel on the DPDK ENI.
+- The three baseline history lines were recorded with the local HEAD (`98e1ae3`) and corrected
+  to the deployed build `a8f4dec`.
+- Logs: `logs/aws-latency/20261115-123634`, `-123945`, `-124250` (pool), `-125039`, `-125344`,
+  `-125650` (one message).

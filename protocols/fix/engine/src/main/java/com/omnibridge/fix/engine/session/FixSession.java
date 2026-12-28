@@ -9,8 +9,6 @@ import com.omnibridge.fix.message.FixReader;
 import com.omnibridge.fix.message.FixTags;
 import com.omnibridge.fix.message.FixVersion;
 import com.omnibridge.fix.message.IncomingFixMessage;
-import com.omnibridge.fix.message.IncomingMessagePool;
-import com.omnibridge.fix.message.IncomingMessagePoolConfig;
 import com.omnibridge.fix.message.MessagePoolConfig;
 import com.omnibridge.fix.message.RingBufferOutgoingMessage;
 import com.omnibridge.network.NetworkHandler;
@@ -75,8 +73,10 @@ public class FixSession implements NetworkHandler {
     private int resendBeginSeqNo = 0;
     private int resendEndSeqNo = 0;
 
-    // Message pool for incoming message parsing
-    private final IncomingMessagePool incomingMessagePool;
+    // The one incoming message of this session. Messages are parsed, dispatched and reset on the
+    // event loop thread, one at a time, so a single instance keeps its field index, position
+    // table and CharSequence wrappers hot in L1 across messages (a pool rotated them).
+    private final IncomingFixMessage incomingMessage;
 
     // Clock provider for time sources
     private final ClockProvider clockProvider;
@@ -171,13 +171,8 @@ public class FixSession implements NetworkHandler {
         this.ringBufferMessageThreadLocal = ThreadLocal.withInitial(() -> new RingBufferOutgoingMessage(poolConfig));
         log.info("[{}] Ring buffer capacity: {}", config.getSessionId(), config.getRingBufferCapacity());
 
-        // Initialize incoming message pool (for parsing incoming messages)
-        IncomingMessagePoolConfig incomingConfig = IncomingMessagePoolConfig.builder()
-                .poolSize(64)
-                .maxTagNumber(config.getMaxTagNumber())
-                .build();
-        this.incomingMessagePool = new IncomingMessagePool(incomingConfig);
-        log.info("[{}] Incoming message pool initialized: size={}", config.getSessionId(), 64);
+        // The incoming message this session parses into (one, reused: see the field)
+        this.incomingMessage = new IncomingFixMessage();
 
         if (config.getStageTimingCapacity() > 0) {
             this.stageTiming = new StageTimingRecorder(config.getStageTimingCapacity());
@@ -554,27 +549,16 @@ public class FixSession implements NetworkHandler {
     }
 
     /**
-     * Process incoming messages using pooled IncomingFixMessage.
-     * Messages are released back to the pool after callbacks complete.
+     * Process every complete message in the reader's buffer through the session's one
+     * {@link IncomingFixMessage}. The message is valid only until the callbacks return; it is
+     * reset before the next one is parsed into it.
      */
     private void processIncomingMessages() {
+        IncomingFixMessage message = incomingMessage;
         while (true) {
-            IncomingFixMessage message;
-            try {
-                message = incomingMessagePool.tryAcquire();
-                if (message == null) {
-                    // No messages available in pool, fall back to blocking acquire
-                    message = incomingMessagePool.acquire();
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-
-            // Try to read a message into the pooled IncomingFixMessage
             boolean hasMessage = reader.readIncomingMessage(message);
             if (!hasMessage) {
-                message.release();
+                message.reset();
                 return;
             }
             if (stageTiming != null) {
@@ -589,8 +573,8 @@ public class FixSession implements NetworkHandler {
                 sendReject(message.getSeqNum(), message.getMsgType(),
                           FixTags.SESSION_REJECT_REASON_OTHER, e.getMessage());
             } finally {
-                // Release message back to pool after callback completes
-                message.release();
+                // Clear the field index and wrappers once the callbacks are done with them
+                message.reset();
             }
         }
     }

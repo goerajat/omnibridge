@@ -17,21 +17,21 @@ import java.nio.charset.StandardCharsets;
  *   <li>Poolable - can be acquired from and released back to a pool</li>
  *   <li>Zero-allocation field access using {@link ByteBufferCharSequence}</li>
  *   <li>Direct ByteBuffer access without intermediate byte array copies</li>
- *   <li>Internal pool of CharSequence wrappers that are recycled</li>
+ *   <li>Eight CharSequence wrappers reused across messages (more are allocated past that)</li>
  * </ul>
  *
  * <p>Usage pattern:</p>
  * <pre>{@code
- * // Acquire from pool (done by FixReader)
- * IncomingFixMessage msg = pool.acquire();
+ * // One instance per session, reused for every message (FixReader parses into it)
+ * IncomingFixMessage msg = new IncomingFixMessage();
  * msg.wrap(byteBuffer, length);
  *
  * // Access fields
  * CharSequence clOrdId = msg.getCharSequence(11);
  * int qty = msg.getInt(38);
  *
- * // Release back to pool (done by FixSession after callback)
- * msg.release();
+ * // Clear the index and wrappers before the next message (done by FixSession after the callback)
+ * msg.reset();
  * }</pre>
  *
  * <p>Thread Safety: This class is NOT thread-safe. A message should only be
@@ -43,7 +43,7 @@ public final class IncomingFixMessage {
     public static final byte EQUALS = '=';
 
     private static final int MAX_FIELDS = 256;
-    private static final int CHAR_SEQ_POOL_SIZE = 32;
+    private static final int CHAR_SEQ_POOL_SIZE = 8;
     private static final int MISSING_VALUE = -1;
 
     /** Interned one- and two-character MsgTypes (printable ASCII), so getMsgType() does not allocate. */
