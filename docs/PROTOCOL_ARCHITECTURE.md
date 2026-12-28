@@ -76,92 +76,110 @@ connectivity/
 │   └── src/main/java/com/omnibridge/config/
 │       ├── ConfigLoader.java        # HOCON configuration loading
 │       ├── Component.java           # Lifecycle interface
-│       ├── ComponentProvider.java   # Dependency injection
+│       ├── provider/ComponentProvider.java # Dependency injection
+│       ├── session/                 # Cross-protocol session management
 │       └── schedule/                # Session scheduling
 ├── network/                         # Network I/O layer
 │   └── src/main/java/com/omnibridge/network/
 │       ├── NetworkEventLoop.java    # NIO event loop
 │       ├── TcpChannel.java          # Per-connection channel with ring buffer
 │       ├── TcpAcceptor.java         # Server socket acceptor
+│       ├── Transport.java           # Transport seam (kernel NIO or a userspace stack)
 │       └── NetworkHandler.java      # Callback interface
+├── network-dpdk/                    # F-Stack (DPDK) transport (4.6)
 ├── persistence/                     # Message logging
 │   └── src/main/java/com/omnibridge/persistence/
 │       ├── LogStore.java            # Persistence interface
-│       ├── MemoryMappedLogStore.java # Chronicle Queue implementation
-│       └── LogEntry.java            # Message wrapper
-├── fix/                             # FIX protocol implementation
-│   ├── pom.xml                      # FIX parent POM
-│   ├── message/                     # Message encoding/decoding
-│   ├── engine/                      # Session and engine
-│   ├── session-tester/              # Self-testing framework
-│   └── reference-tester/            # QuickFIX/J interop testing
-├── ouch/                            # OUCH protocol implementation
-│   ├── pom.xml                      # OUCH parent POM
-│   ├── message/                     # Message encoding/decoding
-│   │   └── src/main/java/.../
-│   │       ├── OuchMessage.java     # Base message class
-│   │       ├── OuchVersion.java     # Version enum (V42, V50)
-│   │       ├── v42/                 # OUCH 4.2 messages
-│   │       └── v50/                 # OUCH 5.0 messages with appendages
-│   └── engine/                      # Session and engine
-├── sbe/                             # SBE base classes
-│   ├── pom.xml                      # SBE parent POM
-│   ├── message/                     # Base message classes
-│   │   └── src/main/java/.../
-│   │       ├── SbeMessage.java      # Abstract base for SBE messages
-│   │       ├── SbeMessageType.java  # Message type interface
-│   │       ├── SbeSchema.java       # Schema metadata interface
-│   │       ├── SbeMessagePool.java  # Thread-local message pooling
-│   │       ├── SbeMessageReader.java # Message reader base
-│   │       └── SbeMessageFactory.java # Factory interface
-│   └── engine/                      # Engine and session base classes
-│       └── src/main/java/.../
-│           ├── SbeEngine.java       # Abstract engine base
-│           ├── session/
-│           │   ├── SbeSession.java  # Abstract session base
-│           │   └── SbeSessionState.java # Session state enum
-│           └── config/
-│               ├── SbeEngineConfig.java  # Engine config base
-│               └── SbeSessionConfig.java # Session config base
-├── ilink3/                          # CME iLink 3 protocol
-│   ├── pom.xml                      # iLink 3 parent POM
-│   ├── message/                     # iLink 3 messages (schema 8/9)
-│   │   └── src/main/java/.../
-│   │       ├── ILink3Message.java   # Base with 2-byte framing
-│   │       ├── session/             # Negotiate, Establish, Sequence
-│   │       └── order/               # NewOrderSingle, ExecutionReport
-│   └── engine/                      # Session and engine
-├── optiq/                           # Euronext Optiq protocol
-│   ├── pom.xml                      # Optiq parent POM
-│   ├── message/                     # Optiq OEG messages
-│   │   └── src/main/java/.../
-│   │       ├── OptiqMessage.java    # Base class
-│   │       ├── session/             # Logon, Logout, Heartbeat
-│   │       └── order/               # NewOrder, ExecutionReport
-│   └── engine/                      # Session and engine
-├── pillar/                          # NYSE Pillar protocol
-│   ├── pom.xml                      # Pillar parent POM
-│   ├── message/                     # Pillar binary messages
-│   │   └── src/main/java/.../
-│   │       ├── PillarMessage.java   # Base with 4-byte header, little-endian
-│   │       ├── PillarMessageType.java # Message types enum
-│   │       ├── session/             # Login, StreamAvail, Open, Heartbeat
-│   │       └── order/               # NewOrder, ExecutionReport
-│   └── engine/                      # Session and engine
-│       └── src/main/java/.../
-│           ├── PillarSession.java   # Stream-based session lifecycle
-│           ├── PillarEngine.java    # Engine for multiple sessions
-│           └── config/              # Session and engine config
-├── apps/                            # Sample applications
-│   ├── common/                      # Shared utilities
+│       ├── LogEntry.java            # Message wrapper
+│       ├── chronicle/ChronicleLogStore.java  # Chronicle Queue implementation (default)
+│       └── memory/MemoryMappedLogStore.java  # Plain memory-mapped file implementation
+├── persistence-aeron/               # AeronLogStore (local Chronicle + Aeron replication), AeronRemoteStore
+├── admin/                           # REST + WebSocket admin API (7)
+├── metrics/                         # Micrometer + Prometheus metrics (12)
+├── protocols/
+│   ├── fix/                         # FIX protocol implementation
+│   │   ├── pom.xml                  # FIX parent POM
+│   │   ├── dictionary/              # FIX data dictionary
+│   │   ├── message/                 # Message encoding/decoding
+│   │   ├── engine/                  # Session and engine
+│   │   ├── session-tester/          # Self-testing framework
+│   │   └── reference-tester/        # QuickFIX/J interop testing
+│   ├── ouch/                        # OUCH protocol implementation
+│   │   ├── pom.xml                  # OUCH parent POM
+│   │   ├── message/                 # Message encoding/decoding
+│   │   │   └── src/main/java/.../
+│   │   │       ├── OuchMessage.java # Base message class
+│   │   │       ├── OuchVersion.java # Version enum (V42, V50)
+│   │   │       ├── v42/             # OUCH 4.2 messages
+│   │   │       └── v50/             # OUCH 5.0 messages with appendages
+│   │   └── engine/                  # Session and engine
+│   └── sbe/                         # SBE base classes and SBE-based protocols
+│       ├── pom.xml                  # SBE parent POM
+│       ├── message/                 # Base message classes
+│       │   └── src/main/java/.../
+│       │       ├── SbeMessage.java      # Abstract base for SBE messages
+│       │       ├── SbeMessageType.java  # Message type interface
+│       │       ├── SbeSchema.java       # Schema metadata interface
+│       │       ├── SbeMessagePool.java  # Thread-local message pooling
+│       │       ├── SbeMessageReader.java # Message reader base
+│       │       └── SbeMessageFactory.java # Factory interface
+│       ├── engine/                  # Engine and session base classes
+│       │   └── src/main/java/.../
+│       │       ├── SbeEngine.java   # Abstract engine base
+│       │       ├── session/
+│       │       │   ├── SbeSession.java      # Abstract session base
+│       │       │   └── SbeSessionState.java # Session state enum
+│       │       └── config/
+│       │           ├── SbeEngineConfig.java  # Engine config base
+│       │           └── SbeSessionConfig.java # Session config base
+│       ├── ilink3/                  # CME iLink 3 protocol
+│       │   ├── pom.xml              # iLink 3 parent POM
+│       │   ├── message/             # iLink 3 messages (schema 8/9)
+│       │   │   └── src/main/java/.../
+│       │   │       ├── ILink3Message.java   # Base with 2-byte framing
+│       │   │       ├── session/     # Negotiate, Establish, Sequence
+│       │   │       └── order/       # NewOrderSingle, ExecutionReport
+│       │   └── engine/              # Session and engine
+│       ├── optiq/                   # Euronext Optiq protocol
+│       │   ├── pom.xml              # Optiq parent POM
+│       │   ├── message/             # Optiq OEG messages
+│       │   │   └── src/main/java/.../
+│       │   │       ├── OptiqMessage.java    # Base class
+│       │   │       ├── session/     # Logon, Logout, Heartbeat
+│       │   │       └── order/       # NewOrder, ExecutionReport
+│       │   └── engine/              # Session and engine
+│       └── pillar/                  # NYSE Pillar protocol
+│           ├── pom.xml              # Pillar parent POM
+│           ├── message/             # Pillar binary messages
+│           │   └── src/main/java/.../
+│           │       ├── PillarMessage.java   # Base with 4-byte header, little-endian
+│           │       ├── PillarMessageType.java # Message types enum
+│           │       ├── session/     # Login, StreamAvail, Open, Heartbeat
+│           │       └── order/       # NewOrder, ExecutionReport
+│           └── engine/              # Session and engine
+│               └── src/main/java/.../
+│                   ├── PillarSession.java   # Stream-based session lifecycle
+│                   ├── PillarEngine.java    # Engine for multiple sessions
+│                   └── config/      # Session and engine config
+├── apps/                            # Applications
+│   ├── common/                      # ApplicationBase, base components.conf
 │   ├── fix-samples/                 # FIX acceptor/initiator
 │   ├── ouch-samples/                # OUCH acceptor/initiator
 │   ├── ilink3-samples/              # CME iLink 3 acceptor/initiator
 │   ├── optiq-samples/               # Euronext Optiq acceptor/initiator
-│   └── pillar-samples/              # NYSE Pillar acceptor/initiator
+│   ├── pillar-samples/              # NYSE Pillar acceptor/initiator
+│   ├── exchange-simulator-core/     # Order book and fill engine
+│   ├── exchange-simulator/          # Multi-protocol exchange simulator
+│   ├── aeron-remote-store/          # Aeron remote store distribution
+│   └── log-viewer/                  # Log viewer distribution
+├── omniview/                        # Monitoring UI
+├── mcp-server/                      # MCP server over the message journals
 ├── benchmarks/                      # JMH micro-benchmarks (-Pbenchmarks only)
-└── run-*.bat/.sh                    # Test scripts
+├── build-tools/                     # Integration test runner
+└── scripts/test/run-*.bat/.sh       # Test scripts
 ```
+
+`docs/DESIGN.md` gives a shorter overview of every module and how they fit together.
 
 ### 2.2 Module Dependencies
 

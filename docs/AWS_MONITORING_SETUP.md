@@ -128,7 +128,7 @@ infrastructure/terraform/
 |   |   +-- outputs.tf
 |   +-- ec2-trading-app/            # Trading app EC2 + EBS + IAM
 |   |   +-- main.tf
-|   |   +-- user_data.sh.tftpl      # Bootstrap: Java 17, kernel tuning, app deploy
+|   |   +-- user_data.sh.tftpl      # Bootstrap: data volume, kernel tuning, core isolation
 |   |   +-- variables.tf
 |   |   +-- outputs.tf
 |   +-- monitoring-stack/           # Monitoring EC2 + Docker Compose
@@ -341,20 +341,19 @@ terraform apply tfplan
 
 ### Trading App Instances
 
-The EC2 user data script (`user_data.sh.tftpl`) automatically:
+The EC2 user data script (`user_data.sh.tftpl`) prepares the host only:
 
-1. Installs Amazon Corretto 17 (Java 17)
-2. Mounts the GP3 EBS volume at `/opt/omnibridge`
-3. Applies kernel tuning for low-latency trading:
-   - TCP buffer sizes: 16MB max
-   - TCP Nagle disabled (`tcp_nodelay=1`)
+1. Mounts the GP3 EBS volume at `/opt`
+2. Applies kernel tuning for low-latency trading:
+   - TCP buffer sizes: 16MB max, 1MB default
    - Reduced TCP keepalive (60s)
-4. Downloads the application distribution from S3
-5. Creates a systemd service (`omnibridge-fix` or `omnibridge-ouch`) with:
-   - ZGC garbage collector
-   - 2GB heap (`-Xms2g -Xmx2g`)
-   - `AlwaysPreTouch` for pre-allocated memory
-   - 65535 file descriptor limit
+3. Isolates the event-loop core and its hyperthread sibling
+   (`scripts/deploy/latency-host-tuning.sh`, Terraform `latency_cpu`, default 3; 0 disables)
+   and reboots once
+
+Java 25 (Amazon Corretto), the AWS CLI, the applications and their systemd services are
+installed afterwards by `scripts/deploy/setup-remote.sh`, which deploys under
+`/opt/<component>` (run it through `scripts/deploy/deploy-pipeline.sh`).
 
 ### Monitoring Instance
 

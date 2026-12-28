@@ -1,145 +1,128 @@
-# FIX Admin API & UI Architecture
+# Admin API & OmniView Architecture
+
+How session monitoring and control work. The admin API is part of every engine process;
+OmniView is a separate process that talks to any number of them. `docs/DESIGN.md` (sections 8
+and 9) places both in the overall design, and `docs/PROTOCOL_ARCHITECTURE.md` section 7 has
+the full REST and WebSocket reference.
 
 ## Overview
 
-The admin system is a **Spring Boot REST API** (port 8080) with a **React frontend** (port 3000) that provides real-time monitoring and management of FIX sessions.
+```
+┌──────────────┐  REST /api/apps, /api/proxy/*   ┌──────────────────┐  REST /api/sessions/*   ┌──────────────────────┐
+│  React UI    │────────────────────────────────►│  OmniViewServer  │────────────────────────►│  engine process      │
+│  (browser)   │◄────────────────────────────────│  (Jetty, :3000)  │◄────────────────────────│  AdminServer (:8080) │
+└──────────────┘  WebSocket /ws/proxy/{appId}    └──────────────────┘  WebSocket /ws/sessions │  Javalin             │
+                                                                                              └──────────┬───────────┘
+                                                                                                         │
+                                                                                         SessionManagementService
+                                                                                         (ManagedSession per session,
+                                                                                          FIX, OUCH, iLink 3, Optiq, Pillar)
+```
 
----
+## Backend: the admin module (`admin/`)
 
-## Backend (fix-admin-api)
+`AdminServer` is a `Component` built on Javalin, created from the `admin-server` entry in
+`components.conf` and configured by the `admin { }` block (default port 8080, context path
+`/api`, WebSocket path `/ws`). It works against `SessionManagementService`, so the same
+endpoints serve every protocol.
 
-### REST API Endpoints
+### REST endpoints
 
-**Base Path:** `/api/sessions`
+**Base path:** `/api/sessions` (`SessionRoutes`)
 
 | Method | Endpoint | Purpose |
 |--------|----------|---------|
-| GET | `/` | List all sessions (with optional filters) |
-| GET | `/{id}` | Get session details |
-| POST | `/{id}/connect` | Connect (initiator only) |
-| POST | `/{id}/disconnect` | Disconnect TCP |
-| POST | `/{id}/logout` | Send FIX logout |
-| POST | `/{id}/reset-sequence` | Reset both seq nums to 1 |
-| POST | `/{id}/set-outgoing-seq` | Set outgoing seq num |
-| POST | `/{id}/set-incoming-seq` | Set expected incoming seq num |
-| POST | `/{id}/send-test-request` | Send FIX TestRequest |
-| POST | `/{id}/trigger-eod` | Manual End-of-Day |
+| GET | `/` | List all sessions |
+| GET | `/stats` | Session statistics |
+| GET | `/{id}` | Get one session |
+| GET | `/protocol/{type}` | Sessions of one protocol |
+| GET | `/connected` | Connected sessions |
+| GET | `/logged-on` | Logged-on sessions |
+| POST | `/{id}/enable` | Enable a session |
+| POST | `/{id}/disable` | Disable a session |
+| POST | `/enable-all` | Enable all sessions |
+| POST | `/disable-all` | Disable all sessions |
+| PUT | `/{id}/sequence` | Set sequence numbers |
 
-### WebSocket Real-Time Updates
+Other modules add routes through `RouteProvider`: `/api/metrics` (Prometheus scrape, from
+`metrics/`), `/api/orders` (the exchange simulator in demo mode and the sample FIX initiator),
+and the Aeron remote store's `/status`, `/publishers` and `/streams`.
 
-**Endpoint:** `ws://localhost:8080/ws/sessions`
+### WebSocket
 
-Broadcasts events when session state changes:
-- `STATE_CHANGE` - Session state transitions
-- `CONNECTED` / `DISCONNECTED` - TCP connection events
-- `LOGON` / `LOGOUT` - FIX session events
-- `EOD` - End-of-Day events
+**Endpoint:** `ws://<host>:8080/ws/sessions` (`SessionStateWebSocket`)
 
-### Key Files
+Pushes a JSON event to every connected client when a session changes state or is registered
+or unregistered:
 
-```
-fix-admin-api/src/main/java/com/omnibridge/admin/
-├── FixAdminApplication.java      # Spring Boot entry point
-├── config/
-│   ├── EngineConfig.java         # Creates FIX engine & sample sessions
-│   └── WebSocketConfig.java      # WebSocket endpoint registration
-├── controller/
-│   └── SessionController.java    # REST endpoints
-├── service/
-│   └── SessionService.java       # Business logic, engine bridge
-├── websocket/
-│   └── SessionWebSocketHandler.java  # Real-time event broadcasting
-└── dto/
-    ├── SessionDto.java           # Session data transfer object
-    └── SessionActionRequest.java # Action request payload
+```json
+{ "type": "STATE_CHANGE", "timestamp": "2024-01-20T10:30:00Z", "sessionId": "SENDER-TARGET",
+  "protocolType": "FIX", "oldState": "DISCONNECTED", "newState": "CONNECTING" }
 ```
 
-### Configuration (`application.yml`)
+### Key files
 
-```yaml
-server:
-  port: 8080
-fix:
-  engine:
-    enabled: true
-    persistence-path: ./fix-logs
-springdoc:
-  swagger-ui:
-    path: /swagger-ui.html
+```
+admin/src/main/java/com/omnibridge/admin/
+├── AdminServer.java                 # Javalin server, Component lifecycle
+├── config/AdminServerConfig.java    # admin { } block
+├── factory/AdminServerFactory.java  # ComponentFactory
+├── routes/
+│   ├── RouteProvider.java           # Extension point for REST routes
+│   └── SessionRoutes.java           # /api/sessions
+└── websocket/
+    ├── WebSocketHandler.java        # Extension point for WebSocket endpoints
+    └── SessionStateWebSocket.java   # /ws/sessions
 ```
 
----
+## Frontend: OmniView (`omniview/`)
 
-## Frontend (fix-admin-ui)
+### Server side
 
-### Technology Stack
+`OmniViewServer` is an embedded Jetty server (default port 3000) that serves the built React
+application and keeps the browser away from the engines' admin ports:
 
-- **React 18** + TypeScript
-- **React Query** - Data fetching with 2-second polling
-- **Tailwind CSS** - Styling
-- **Vite** - Build tool (dev server on port 3000)
+- `/api/apps`: the list of monitored applications, stored in a JSON file by `AppConfigService`
+- `/api/proxy/*`: REST calls forwarded to the chosen application's admin API
+- `/ws/proxy/{appId}`: a WebSocket bridged to that application's `/ws/sessions`
+  (`WebSocketProxySession`)
+- `/api/chat`: a chat agent (`ChatService`) that streams a Claude API conversation and calls the
+  MCP server's tools; enabled when an API key is configured (`ANTHROPIC_API_KEY`)
+
+### Technology stack
+
+- **React 18** + TypeScript, **React Router**
+- **TanStack React Query** for data fetching, **Zustand** for client state
+- **Tailwind CSS**
+- **Vite** (dev server on port 3000)
 
 ### Pages
 
 | Route | Component | Purpose |
 |-------|-----------|---------|
-| `/` | Dashboard | Grid of all sessions with summary stats |
-| `/session/:id` | SessionDetail | Manage individual session |
+| `/` | `Dashboard` | Application cards with session health |
+| `/app/:appId` | `AppDetail` | Sessions of one application with enable/disable actions, order panels |
+| `/stores` | `AeronStores` | Aeron remote stores |
+| `/chat` | `Chat` | Chat agent over the message journals |
+| `/settings` | `Settings` | Monitored applications |
 
-### Dashboard Features
+## Data flow
 
-- Summary cards (total, connected, logged-on counts)
-- Session cards showing:
-  - Status indicator (green/yellow/red)
-  - Role badge (INITIATOR/ACCEPTOR)
-  - Sequence numbers
-  - Endpoint info
+1. **User action** → React mutation → `/api/proxy/...` on OmniView → the engine's `/api/sessions/...`
+2. `SessionRoutes` → `SessionManagementService` → `ManagedSession` → the protocol session
+3. **Session state change** → `SessionStateWebSocket` broadcast → OmniView WebSocket proxy → UI update
 
-### Session Detail Features
-
-- **Info Panel:** CompIDs, role, endpoint, heartbeat interval
-- **Sequence Numbers:** View/modify outgoing and incoming
-- **Actions:** Connect, Disconnect, Logout, Reset, Test Request, Trigger EOD
-
----
-
-## Data Flow
-
-```
-┌─────────────────┐    WebSocket     ┌─────────────────┐
-│   React UI      │◄────────────────►│  Spring Boot    │
-│   (port 3000)   │                  │   (port 8080)   │
-└────────┬────────┘                  └────────┬────────┘
-         │ REST API                           │
-         │ /api/sessions/*                    │
-         └────────────────────────────────────┘
-                                              │
-                                              ▼
-                                     ┌─────────────────┐
-                                     │   FIX Engine    │
-                                     │   (FixSession)  │
-                                     └─────────────────┘
-```
-
-1. **User action** → React mutation → REST API call
-2. **SessionController** → **SessionService** → **FixEngine**
-3. **Engine state change** → WebSocket broadcast → UI update
-
----
-
-## Running the Admin System
+## Running
 
 ```bash
-# Terminal 1: Start API server
-cd fix-admin-api
-mvn spring-boot:run
+# An engine with the admin API (any application; the simulator here)
+java -jar apps/exchange-simulator/target/exchange-simulator-*-all.jar
 
-# Terminal 2: Start UI dev server
-cd fix-admin-ui
+# OmniView in development mode
+cd omniview
 npm install
-npm run dev
+npm run dev          # http://localhost:3000
 ```
 
-- **API:** http://localhost:8080
-- **Swagger:** http://localhost:8080/swagger-ui.html
-- **UI:** http://localhost:3000
+For the packaged OmniView (`bin/omniview.sh start [port]`) and remote deployment, see
+`CLAUDE.md` and `README.md`.

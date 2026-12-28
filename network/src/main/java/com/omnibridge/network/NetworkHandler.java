@@ -14,16 +14,16 @@ public interface NetworkHandler {
     int DEFAULT_BYTES_TO_READ = 8192;
 
     /**
-     * Get the number of bytes the handler wants to read from the network.
-     * This allows protocol-aware handlers to specify exact byte counts for
-     * efficient message framing.
+     * Get the most bytes the handler wants from the next read. The event loop reads at most
+     * this many, limited by the free space in the channel's read buffer.
      *
-     * <p>For FIX protocol handlers:</p>
      * <ul>
-     *   <li>Return a small amount (e.g., 25 bytes) when starting to read a new message,
-     *       enough to parse the header and determine message length</li>
-     *   <li>After parsing the header, return the exact number of remaining bytes needed</li>
-     *   <li>Once the message is complete, return the header size again for the next message</li>
+     *   <li>A handler that frames any number of messages per read returns a cap: FIX sessions
+     *       return their {@code read-cap-bytes} (default 2048), so one read may bring several
+     *       messages and part of another, while the cap bounds how long the first reply waits
+     *       behind a burst.</li>
+     *   <li>A handler that reads one message at a time returns the exact bytes its framing
+     *       needs next (header, then the rest of the message), as OUCH and SBE sessions do.</li>
      * </ul>
      *
      * @param channel the channel to read from

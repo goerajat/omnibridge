@@ -6,7 +6,7 @@ design choices were made. It is written for someone opening the repository for t
 This document stays at the level of modules and data flow. For class-level detail, code
 templates and the checklist for adding a protocol, read `docs/PROTOCOL_ARCHITECTURE.md`; for
 measured latency, `docs/latency-baseline.md`; for AWS, `docs/AWS_FULL_STACK_DEPLOYMENT.md`.
-Section 13 lists where the older documents have drifted from the code.
+Section 13 lists known implementation gaps and notes on the other documents.
 
 ## Contents
 
@@ -22,7 +22,7 @@ Section 13 lists where the older documents have drifted from the code.
 10. [Threading model and hot-path rules](#10-threading-model-and-hot-path-rules)
 11. [Testing and latency measurement](#11-testing-and-latency-measurement)
 12. [Build, deployment and operations](#12-build-deployment-and-operations)
-13. [Known gaps and documentation drift](#13-known-gaps-and-documentation-drift)
+13. [Known gaps and documentation notes](#13-known-gaps-and-documentation-notes)
 
 ---
 
@@ -608,10 +608,10 @@ exchange simulator, FIX initiator, OmniView, monitoring.
 **Monitoring.** Prometheus scrapes `/api/metrics` on each engine; Grafana dashboards and
 alert rules are in `infrastructure/docker`. `docs/AWS_MONITORING_SETUP.md` covers the setup.
 
-## 13. Known gaps and documentation drift
+## 13. Known gaps and documentation notes
 
 Found while reviewing the code against the documents. None of these change the design
-described above, but each can mislead a reader.
+described above.
 
 **Implementation gaps**
 
@@ -636,20 +636,10 @@ described above, but each can mislead a reader.
 - **Aeron replication is asynchronous.** An engine host lost before its entries were published
   loses them from the remote store.
 
-**Documentation drift**
+**Documentation notes**
 
-- `README.md` says Java 17; the build targets Java 25 and CI uses JDK 25 (the CI step is still
-  named "Set up JDK 17").
-- `README.md` lists three persistence modes and a project structure without `network-dpdk`,
-  `persistence-aeron`, `metrics`, `mcp-server`, `benchmarks`, `apps/aeron-remote-store` and
-  `apps/log-viewer`.
-- `docs/PROTOCOL_ARCHITECTURE.md` section 2.1 shows the protocols at the repository root
-  (`fix/`, `ouch/`, ...) where they are now under `protocols/`, and labels
-  `MemoryMappedLogStore` as the Chronicle implementation. Its later sections (4, 8, 12) are
-  current.
-- `NetworkHandler.getNumBytesToRead`'s Javadoc still describes FIX reading a 25-byte header
-  and then the rest of one message; FIX now returns its read cap.
-- `ui.md` in the repository root describes a Spring Boot admin API. The admin server is
-  Javalin (`admin/`) and nothing in the build depends on Spring.
-- `incoming_buffer.md` and `read_buffer_investigation.md` in the root are investigation notes,
-  not descriptions of the current design.
+- `incoming_buffer.md` and `read_buffer_investigation.md` in the repository root are
+  investigation notes, not descriptions of the current design.
+- `docs/latency-baseline.md` is a chronological record; its early sections were measured on
+  JDK 17 and on a laptop, and later sections supersede them.
+- `docs/deployment-diagram.md` shows the addresses and instance ids of one past deployment.

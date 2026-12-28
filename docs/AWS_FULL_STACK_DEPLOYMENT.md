@@ -108,7 +108,7 @@ Recovery: Engine restarts → sends ReplayRequest → Remote Store streams entri
 ```bash
 terraform --version   # >= 1.5.0
 aws --version         # v2.x
-java -version         # 17+
+java -version         # 25+
 mvn --version         # 3.8+
 jq --version          # 1.6+ (optional, for formatted deploy output)
 ```
@@ -326,8 +326,10 @@ ssh -i omnibridge-key.pem -J ubuntu@<monitoring-public-ip> ubuntu@<simulator-pri
 Install Java and deploy:
 
 ```bash
-# Install Java 17
-sudo apt update && sudo apt install -y openjdk-17-jre-headless
+# Install Java 25 (Amazon Corretto, as scripts/deploy/setup-remote.sh does)
+curl -sL https://apt.corretto.aws/corretto.key | sudo gpg --dearmor -o /usr/share/keyrings/corretto-keyring.gpg
+echo "deb [signed-by=/usr/share/keyrings/corretto-keyring.gpg] https://apt.corretto.aws stable main" | sudo tee /etc/apt/sources.list.d/corretto.list
+sudo apt update && sudo apt install -y java-25-amazon-corretto-jdk
 
 # Create deployment directory
 sudo mkdir -p /opt/exchange-simulator

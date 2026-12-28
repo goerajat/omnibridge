@@ -6,7 +6,7 @@ Ultra-low-latency, multi-protocol connectivity engine for financial markets.
 
 ## Overview
 
-OmniBridge is a high-performance protocol engine built in Java 17 for electronic trading connectivity. It provides a unified architecture for multiple exchange protocols with sub-microsecond message processing, lock-free I/O, shared-memory persistence, and real-time monitoring — designed from the ground up for latency-sensitive environments.
+OmniBridge is a high-performance protocol engine built in Java 25 for electronic trading connectivity. It provides a unified architecture for multiple exchange protocols with sub-microsecond message processing, lock-free I/O, shared-memory persistence, and real-time monitoring — designed from the ground up for latency-sensitive environments.
 
 ## Supported Protocols
 
@@ -32,17 +32,20 @@ OmniBridge applies several techniques to minimize latency across the message pat
 
 ## Persistence
 
-Three persistence modes for message logging and replay:
+Three store types for message logging and replay, selected with `persistence.store-type`:
 
-| Mode | Implementation | Description |
-|------|----------------|-------------|
-| `chronicle` | Chronicle Queue | Memory-mapped append-only log with microsecond writes (default) |
-| `memory-mapped` | Custom `MemoryMappedLogStore` | Lightweight memory-mapped files without Chronicle dependency |
-| `none` | — | No persistence; lowest latency |
+| Store type | Implementation | Description |
+|------------|----------------|-------------|
+| `chronicle` | `ChronicleLogStore` | Memory-mapped append-only log with microsecond writes (default) |
+| `memory-mapped` | `MemoryMappedLogStore` | Lightweight memory-mapped files without Chronicle dependency |
+| `aeron` | `AeronLogStore` (`persistence-aeron`) | Local Chronicle store replicated over Aeron to a remote store |
+
+To run without persistence, disable the component (`components.persistence.enabled = false`) or
+switch journaling off per session (`log-messages = false`).
 
 ### Architecture
 
-The persistence layer is protocol-agnostic. A single `LogStore` interface is backed by either Chronicle Queue or custom memory-mapped files, selected via `store-type` config. Each protocol session (FIX, OUCH, etc.) writes to its own **stream** — a separate Chronicle Queue directory or memory-mapped file.
+The persistence layer is protocol-agnostic. A single `LogStore` interface is backed by Chronicle Queue, custom memory-mapped files, or Chronicle with Aeron replication, selected via `store-type` config. Each protocol session (FIX, OUCH, etc.) writes to its own **stream** — a separate Chronicle Queue directory or memory-mapped file.
 
 **Binary entry format** (written via Chronicle Queue's raw `Bytes` API — no named Wire fields):
 
@@ -142,9 +145,12 @@ OmniView is a web-based dashboard for monitoring OmniBridge engine instances.
 ```
 omnibridge/
 ├── config/                          # HOCON configuration & component lifecycle
-├── network/                         # Non-blocking TCP I/O, CPU affinity, event loop
-├── persistence/                     # Chronicle Queue & memory-mapped log stores
+├── network/                         # Non-blocking TCP I/O, CPU affinity, event loop, transport seam
+├── network-dpdk/                    # F-Stack (DPDK) transport
+├── persistence/                     # Chronicle Queue & memory-mapped log stores, log viewer CLI
+├── persistence-aeron/               # Aeron-replicated log store & remote store
 ├── admin/                           # REST + WebSocket admin API (Javalin)
+├── metrics/                         # Micrometer + Prometheus metrics
 ├── protocols/
 │   ├── fix/
 │   │   ├── dictionary/              # FIX data dictionary parser
@@ -169,16 +175,26 @@ omnibridge/
 │   ├── optiq-samples/               # Optiq samples
 │   ├── pillar-samples/              # Pillar samples
 │   ├── exchange-simulator-core/     # Order book & fill engine library
-│   └── exchange-simulator/          # Multi-protocol exchange simulator
+│   ├── exchange-simulator/          # Multi-protocol exchange simulator
+│   ├── aeron-remote-store/          # Aeron remote store distribution
+│   └── log-viewer/                  # Log viewer distribution
 ├── omniview/                        # React monitoring dashboard
-└── build-tools/                     # Integration test runner
+├── mcp-server/                      # MCP server for querying message journals
+├── benchmarks/                      # JMH micro-benchmarks (-Pbenchmarks)
+├── build-tools/                     # Integration test runner
+├── scripts/                         # Test, deploy and dev scripts
+├── infrastructure/                  # Terraform (AWS) and Docker monitoring stack
+└── docs/                            # Design, architecture, AWS and latency documentation
 ```
+
+See [`docs/DESIGN.md`](docs/DESIGN.md) for an overview of how these fit together and
+[`docs/PROTOCOL_ARCHITECTURE.md`](docs/PROTOCOL_ARCHITECTURE.md) for class-level detail.
 
 ## Quick Start
 
 ### Prerequisites
 
-- Java 17+
+- Java 25+
 - Maven 3.8+
 - Node.js 18+ (for OmniView only)
 
@@ -271,7 +287,7 @@ admin {
 ./scripts/test/run-reference-test.sh HeartbeatTest,NewOrderTest
 ```
 
-Available: `HeartbeatTest`, `SequenceNumberTest`, `NewOrderTest`, `MarketOrderTest`, `OrderCancelTest`, `OrderModifyTest`, `MultipleOrdersTest`, `LogonLogoutTest`
+Available: `HeartbeatTest`, `SequenceNumberTest`, `NewOrderTest`, `MarketOrderTest`, `SellOrderTest`, `OrderCancelTest`, `OrderModifyTest`, `OrderRejectTest`, `OrderStatusRequestTest`, `CancelRejectTest`, `TimeInForceTest`, `PartialFillTest`, `FillDelayTest`, `MultipleOrdersTest`, `Fix42LogonTest`, `Fix50LogonTest`, `MaxMessageSizeTest`, `LogonLogoutTest`
 
 ### Session Tests
 
@@ -280,7 +296,7 @@ Available: `HeartbeatTest`, `SequenceNumberTest`, `NewOrderTest`, `MarketOrderTe
 ./scripts/test/run-session-test.sh HeartbeatTest json
 ```
 
-Available: `LogonLogoutTest`, `SequenceNumberTest`, `TestRequestTest`, `HeartbeatTest`, `ResendRequestTest`
+About forty tests, among them `LogonLogoutTest`, `SequenceNumberTest`, `TestRequestTest`, `HeartbeatTest`, `ResendRequestTest`, `GapDetectionTest`, `BackpressureTest` and `MultiSessionSamePortTest`; `CLAUDE.md` has the full list.
 
 Report formats: `text` (default), `json`, `html`
 
@@ -330,7 +346,7 @@ A multi-protocol exchange simulator with a configurable fill engine for developm
 
 ### WebSocket
 
-Connect to `/ws` for real-time session state change events (JSON).
+Connect to `/ws/sessions` for real-time session state change events (JSON).
 
 ## Deployment
 
@@ -375,7 +391,8 @@ bin/omniview.sh restart [port]
 | Component | Library | Version |
 |-----------|---------|---------|
 | Ring buffers | Agrona | 1.20.0 |
-| Persistence | Chronicle Queue | 5.24ea23 |
+| Persistence | Chronicle Queue | 5.27ea11 |
+| Replication | Aeron | 1.44.1 |
 | Configuration | Lightbend Config (HOCON) | 1.4.3 |
 | Admin API | Javalin | 6.1.3 |
 | Monitoring UI | React + Vite | — |
@@ -384,7 +401,7 @@ bin/omniview.sh restart [port]
 | Serialization | Jackson | 2.16.1 |
 | Logging | SLF4J + Logback | 2.0.9 / 1.4.14 |
 | Reference testing | QuickFIX/J | 2.3.1 |
-| Build | Maven + Java 17 | — |
+| Build | Maven + Java 25 | — |
 
 ## License
 
