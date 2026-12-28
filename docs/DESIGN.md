@@ -116,7 +116,7 @@ nothing in `config`, `network` or `persistence` knows about a protocol.
 | `persistence/` | `LogStore` interface, Chronicle Queue and memory-mapped stores, readers, `LogViewer` CLI |
 | `persistence-aeron/` | `AeronLogStore` (local journal plus Aeron replication), `AeronRemoteStore` server, SBE-style codecs, replay and catch-up |
 | `admin/` | Javalin server: session REST routes, session-state WebSocket, `RouteProvider` extension point |
-| `metrics/` | Micrometer registry with Prometheus scrape endpoint; binders for sessions, event loop, network, persistence |
+| `metrics/` | Micrometer registry with Prometheus scrape endpoint; session binder registered, event-loop, network and persistence binders defined but not yet wired |
 | `protocols/fix/` | `dictionary`, `message` (codec), `engine` (session and engine), `session-tester`, `reference-tester` (QuickFIX/J) |
 | `protocols/ouch/` | `message` (v4.2 and v5.0 flyweights), `engine` |
 | `protocols/sbe/` | Base `message` and `engine`; `ilink3`, `optiq`, `pillar` each with `message` and `engine` |
@@ -463,7 +463,8 @@ Modules and applications add routes through `RouteProvider`: the simulator's `/a
 initiator's order routes, the Aeron store's `/status`, `/publishers` and `/streams`.
 
 **Metrics** (`metrics/`). `MetricsComponent` wraps a Micrometer `PrometheusMeterRegistry` with
-the JVM binders. Binders cover sessions, the event loop, the network and persistence; the FIX
+the JVM binders. An aggregate session binder is registered; binders for the event loop, the network and
+persistence exist but nothing registers them yet (`docs/METRICS_WIRING_DESIGN.md`). The FIX
 session adds counters for messages sent and received, sequence gaps, resend requests, failed
 ring claims and read-cap hits. Counters on the hot path are plain increments on pre-registered
 meters.
