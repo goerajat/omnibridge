@@ -1242,3 +1242,38 @@ setup). FIX from the intended send, and sockperf TCP:
   `--require-isolation` exited 1), as on earlier kernel runs on this instance type.
 - Run 2's history line is marked `dirty`: documentation was edited in the tree while it ran;
   the deployed code was `65cdfed`.
+
+## AWS standard setup: resend path, session gaps, duplicate logon refused (`3b2b085`, code `65cdfed`, one m8azn.metal-12xl stack, persistence on, isolated, 20k + 100k at 1,000/s), µs
+
+The first run on the standard setup since it was named. Four runs in the usual order; FIX
+round trip from the intended send, TCP is sockperf on the kernel ENI:
+
+| Run | Path | min | p50 | p90 | p99 | p99.9 | p99.99 | max | TCP p50 / p99 |
+|-----|------|----:|----:|----:|----:|------:|-------:|----:|--------------:|
+| 1 | FIX, kernel | 33.7 | 37.3 | 38.6 | 42.0 | 75.8 | 129 | 264 | 261 / 265 (first use, as before) |
+| 2 | FIX, fstack | 25.7 | **27.7** | 28.8 | **31.2** | 39.0 | 84.4 | 367 | 69.1 / 71.2 |
+| 3 | FIX, fstack | 26.0 | **27.8** | 28.9 | 31.5 | 37.1 | 82.8 | 281 | 23.8 / 31.8 |
+| 4 | FIX, kernel | 34.2 | 38.1 | 39.3 | 43.1 | 84.0 | 261 | 332 | 22.4 / 30.5 |
+
+Against the baseline on this host type:
+
+| Path | Baseline p50 | This run p50 | Baseline p99 | This run p99 |
+|------|-------------:|-------------:|-------------:|-------------:|
+| F-Stack (`98e1ae3`, three runs) | 27.5 / 27.6 / 27.7 | 27.7 / 27.8 | 30.9 / 31.0 / 31.7 | 31.2 / 31.5 |
+| kernel (`1cb61c8`, two runs) | 34.1 / 37.6 | 37.3 / 38.1 | 38.6 / 42.9 | 42.0 / 43.1 |
+
+- **No regression.** F-Stack is +0.1 to +0.3 µs at p50 against the three `98e1ae3` runs, whose
+  own spread is 0.2, with min (25.7, 26.0 against 25.9–26.0) and p99 inside the baseline's
+  range. The kernel runs sit at the baseline's slower run (37.6 / 42.9); its faster one (34.1)
+  was not reproduced here or by this stack's second kernel run, so the kernel path on this
+  host is 37–38, with one 34 on record.
+- Tails are as before: F-Stack p99.9 37–39 and p99.99 83–84, kernel p99.9 76–84. No run had
+  a maximum over 0.4 ms, and send slip stayed under 2.1 µs.
+- sockperf again read 261 µs on the first use of the kernel ENI and 69 on the second, then 22–24;
+  the FIX runs in those windows were normal.
+- **Host checks**: all PASS except the initiator's one involuntary context switch per second
+  (WARN on all four, exit 1 under `--require-isolation`, as on every stack), and the affinity
+  check on run 2, which sampled the initiator's loop thread with an allowed set of every cpu
+  but 3 while it ran on 3 for all 99 samples; runs 2 and 3 agree to 0.16 µs.
+- Runs 2 to 4 are marked `dirty` because each run appends its line to
+  `docs/latency-history.jsonl` before the next starts, as in the `a8f4dec` and `98e1ae3` series.
