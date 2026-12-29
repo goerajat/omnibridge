@@ -75,6 +75,20 @@ public class DuplicateLogonTest implements SessionTest {
             String targetCompId = context.getSession().getConfig().getTargetCompId();
             int heartbeatInterval = context.getSession().getConfig().getHeartbeatInterval();
 
+            // Let replies to earlier tests' messages finish arriving, so the numbers below
+            // move only because of this test
+            int settled = context.getExpectedIncomingSeqNum();
+            long quietSince = System.currentTimeMillis();
+            long settleDeadline = quietSince + 5000;
+            while (System.currentTimeMillis() - quietSince < 500 && System.currentTimeMillis() < settleDeadline) {
+                context.sleep(50);
+                int now = context.getExpectedIncomingSeqNum();
+                if (now != settled) {
+                    settled = now;
+                    quietSince = System.currentTimeMillis();
+                }
+            }
+
             int outgoingBefore = context.getOutgoingSeqNum();
             int expectedIncomingBefore = context.getExpectedIncomingSeqNum();
 
@@ -149,14 +163,16 @@ public class DuplicateLogonTest implements SessionTest {
                 context.getSession().removeMessageListener(listener);
             }
 
-            // Step 5: Sequence numbers carried on: one TestRequest out, one Heartbeat in
+            // Step 5: Sequence numbers carried on. The duplicate asked for a reset (141=Y):
+            // had it been honoured, both numbers would be back near 1. One TestRequest went
+            // out; the Heartbeat came in, and a late reply to an earlier test still may.
             context.sleep(200);
             int outgoingAfter = context.getOutgoingSeqNum();
             int expectedIncomingAfter = context.getExpectedIncomingSeqNum();
-            if (outgoingAfter != outgoingBefore + 1 || expectedIncomingAfter != expectedIncomingBefore + 1) {
+            if (outgoingAfter != outgoingBefore + 1 || expectedIncomingAfter <= expectedIncomingBefore) {
                 return TestResult.failed(getName(),
-                        String.format("Sequence numbers disturbed by the duplicate logon: outgoing %d->%d, "
-                                        + "expected incoming %d->%d (each should advance by one)",
+                        String.format("Sequence numbers disturbed by the duplicate logon: outgoing %d->%d "
+                                        + "(should advance by one), expected incoming %d->%d (should advance)",
                                 outgoingBefore, outgoingAfter, expectedIncomingBefore, expectedIncomingAfter),
                         System.currentTimeMillis() - startTime);
             }

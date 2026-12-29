@@ -117,7 +117,9 @@ class MultiPublisherIntegrationTest {
         // Stop publisher 1, clear its local store, restart, and recover
         publisher1.stop();
         deleteRecursive(localCacheDir1.toFile());
-        Files.createDirectories(localCacheDir1);
+        // A new directory, not the old one recreated: on Windows a stopped Chronicle queue's
+        // files stay mapped and cannot be deleted, so the old path would still hold them
+        localCacheDir1 = Files.createTempDirectory("aeron-fresh-");
 
         publisher1 = createPublisher(localCacheDir1, 1, replayPort1);
         publisher1.initialize();
@@ -192,7 +194,9 @@ class MultiPublisherIntegrationTest {
         // Restart publisher 2 with empty local
         publisher2.stop();
         deleteRecursive(localCacheDir2.toFile());
-        Files.createDirectories(localCacheDir2);
+        // A new directory, not the old one recreated: on Windows a stopped Chronicle queue's
+        // files stay mapped and cannot be deleted, so the old path would still hold them
+        localCacheDir2 = Files.createTempDirectory("aeron-fresh-");
 
         publisher2 = createPublisher(localCacheDir2, 2, replayPort2);
         publisher2.initialize();
@@ -288,7 +292,9 @@ class MultiPublisherIntegrationTest {
         // Now recover — entries should come back with original stream name
         publisher1.stop();
         deleteRecursive(localCacheDir1.toFile());
-        Files.createDirectories(localCacheDir1);
+        // A new directory, not the old one recreated: on Windows a stopped Chronicle queue's
+        // files stay mapped and cannot be deleted, so the old path would still hold them
+        localCacheDir1 = Files.createTempDirectory("aeron-fresh-");
 
         publisher1 = createPublisher(localCacheDir1, 1, replayPort1);
         publisher1.initialize();
