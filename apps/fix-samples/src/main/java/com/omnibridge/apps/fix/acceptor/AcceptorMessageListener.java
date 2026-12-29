@@ -71,8 +71,21 @@ public class AcceptorMessageListener implements MessageListener {
                 handleOrderReplace(session, message);
                 break;
             default:
-                log.warn("Unknown message type: {}", msgType);
+                // The listener is also handed administrative messages, which the session answers
+                if (isApplicationMessage(msgType)) {
+                    log.warn("Unsupported message type: {}", msgType);
+                    session.businessReject(message, FixSession.BUSINESS_REJECT_UNSUPPORTED_MESSAGE_TYPE,
+                            "Unsupported message type " + msgType);
+                }
         }
+    }
+
+    /** Not a session-level message, and not itself a BusinessMessageReject (never answered with one). */
+    private static boolean isApplicationMessage(String msgType) {
+        if (FixTags.MSG_TYPE_BUSINESS_REJECT.equals(msgType)) {
+            return false;
+        }
+        return !(msgType.length() == 1 && "012345A".indexOf(msgType.charAt(0)) >= 0);
     }
 
     @Override
@@ -83,6 +96,12 @@ public class AcceptorMessageListener implements MessageListener {
     private void handleNewOrder(FixSession session, IncomingFixMessage order) {
         ordersReceived.incrementAndGet();
         CharSequence clOrdId = order.getCharSequence(FixTags.ClOrdID);
+        if (clOrdId == null || clOrdId.length() == 0) {
+            // No ClOrdID to answer on: the order cannot be acknowledged or rejected by ExecutionReport
+            session.rejectMessage(order, FixTags.ClOrdID, FixTags.SESSION_REJECT_REASON_REQUIRED_TAG_MISSING,
+                    "Required tag missing: ClOrdID");
+            return;
+        }
         CharSequence symbol = order.getCharSequence(FixTags.Symbol);
         char side = order.getChar(FixTags.Side);
         int orderQty = order.getInt(FixTags.OrderQty);

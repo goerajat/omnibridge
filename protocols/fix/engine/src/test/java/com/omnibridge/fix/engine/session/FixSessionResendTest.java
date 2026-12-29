@@ -223,7 +223,8 @@ class FixSessionResendTest {
         });
         readWire();
 
-        assertEquals(1, store.replays, "replays of the journal for one ResendRequest");
+        // one to find entries from before a sequence reset, one to resend
+        assertEquals(2, store.replays, "replays of the journal for one ResendRequest");
         assertTrue(store.entriesHandedOutByLastReplay <= 5,
                 "the session asked the store for " + store.entriesHandedOutByLastReplay
                         + " entries to resend 5 messages (journal holds " + store.entries.size() + ")");
@@ -260,6 +261,38 @@ class FixSessionResendTest {
         FixSession restarted = new FixSession(config, store);
 
         assertEquals(6, restarted.getOutgoingSeqNum(), "recovered from the journal after the restart");
+    }
+
+    /**
+     * The journal keeps what was sent before a sequence reset, under the same numbers as what
+     * is sent after it. Only the messages sent since the reset may be resent.
+     */
+    @Test
+    void resendAfterASequenceResetDoesNotReplayMessagesFromBeforeIt() throws Exception {
+        start(true);
+        sendOrder("OLD-1");
+        sendOrder("OLD-2");
+        sendOrder("OLD-3");
+        readWire();
+
+        session.resetSequenceNumbers();
+        drainRing();
+        nextIncomingSeqNum = 1;
+        sendOrder("NEW-1");
+        sendOrder("NEW-2");
+        assertEquals(List.of("1:D", "2:D"), seqAndType(readWire()), "traffic after the reset");
+
+        receive(RESEND_REQUEST, m -> {
+            m.setField(BEGIN_SEQ_NO, 1);
+            m.setField(END_SEQ_NO, 0);
+        });
+        Receiver receiver = new Receiver(1);
+        List<Msg> answer = readWire();
+        answer.forEach(receiver::accept);
+
+        assertEquals(List.of("NEW-1", "NEW-2"), receiver.delivered, "answer was " + seqAndType(answer));
+        assertEquals(List.of(), receiver.problems);
+        assertEquals(3, receiver.expected);
     }
 
     @Test

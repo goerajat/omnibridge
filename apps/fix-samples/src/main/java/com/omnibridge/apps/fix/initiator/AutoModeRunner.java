@@ -2,11 +2,11 @@ package com.omnibridge.apps.fix.initiator;
 
 import com.omnibridge.fix.engine.session.FixSession;
 import com.omnibridge.fix.message.FixTags;
+import com.omnibridge.fix.message.FixTimestamp;
 import com.omnibridge.fix.message.RingBufferOutgoingMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.time.Instant;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -74,7 +74,7 @@ public class AutoModeRunner {
             order.setField(FixTags.OrdType, FixTags.ORD_TYPE_LIMIT);
             order.setField(FixTags.Price, price, 2);
             order.setField(FixTags.TimeInForce, FixTags.TIF_DAY);
-            order.setField(FixTags.TransactTime, Instant.now().toString());
+            order.setField(FixTags.TransactTime, FixTimestamp.now());
 
             session.commitMessage(order);
             log.info("Sent NewOrderSingle: ClOrdID={}, Symbol={}, Side={}, Qty={}, Price={}",

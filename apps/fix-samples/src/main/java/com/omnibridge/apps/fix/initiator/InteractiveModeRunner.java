@@ -2,13 +2,13 @@ package com.omnibridge.apps.fix.initiator;
 
 import com.omnibridge.fix.engine.session.FixSession;
 import com.omnibridge.fix.message.FixTags;
+import com.omnibridge.fix.message.FixTimestamp;
 import com.omnibridge.fix.message.RingBufferOutgoingMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
-import java.time.Instant;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -118,7 +118,7 @@ public class InteractiveModeRunner {
             order.setField(FixTags.OrderQty, qty);
             order.setField(FixTags.OrdType, ordType);
             order.setField(FixTags.TimeInForce, FixTags.TIF_DAY);
-            order.setField(FixTags.TransactTime, Instant.now().toString());
+            order.setField(FixTags.TransactTime, FixTimestamp.now());
 
             if (ordType == FixTags.ORD_TYPE_LIMIT && price > 0) {
                 order.setField(FixTags.Price, price, 2);
@@ -146,7 +146,7 @@ public class InteractiveModeRunner {
             cancel.setField(41, origClOrdId); // OrigClOrdID
             cancel.setField(FixTags.Symbol, "UNKNOWN"); // In real app, would lookup
             cancel.setField(FixTags.Side, FixTags.SIDE_BUY); // In real app, would lookup
-            cancel.setField(FixTags.TransactTime, Instant.now().toString());
+            cancel.setField(FixTags.TransactTime, FixTimestamp.now());
 
             session.commitMessage(cancel);
             log.info("Sent OrderCancelRequest: ClOrdID={}, OrigClOrdID={}",

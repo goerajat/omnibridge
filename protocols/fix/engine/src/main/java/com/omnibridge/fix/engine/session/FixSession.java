@@ -71,11 +71,22 @@ public class FixSession implements NetworkHandler {
     // Answer to a peer's ResendRequest, in progress while resendEndSeqNo > 0 (event loop thread).
     // Everything below resendNextSeqNo has been dealt with; of that, resendGapFromSeqNo up to
     // resendNextSeqNo - 1 are messages not resent, waiting to be covered by one gap fill.
+    private int resendBeginSeqNo;
     private int resendNextSeqNo;
     private int resendGapFromSeqNo;
     private int resendEndSeqNo;
     private boolean resendPaused;
+    // The journal keeps what was sent before a sequence reset under the same numbers as what
+    // was sent after it. Of the journal's entries in the requested range, in journal order,
+    // the first resendStaleEntries were sent before the last reset and are not resent.
+    private int resendStaleEntries;
+    private int resendEntryIndex;
+    private int resendScanPrevSeqNo;
     private final Runnable resendContinuation = this::onRingDrained;
+
+    // Heartbeat interval in force: the configured one, or as acceptor the one the initiator's
+    // Logon asked for (the acceptor's Logon confirms it)
+    private volatile int heartbeatIntervalSeconds;
 
     // Expected incoming number for which a ResendRequest has gone out; 0 for none. Read only
     // when a gap is seen; cleared wherever the expected number is set from outside the stream.
@@ -181,6 +192,7 @@ public class FixSession implements NetworkHandler {
 
         // The incoming message this session parses into (one, reused: see the field)
         this.incomingMessage = new IncomingFixMessage();
+        this.heartbeatIntervalSeconds = config.getHeartbeatInterval();
 
         if (config.getStageTimingCapacity() > 0) {
             this.stageTiming = new StageTimingRecorder(config.getStageTimingCapacity());
@@ -601,6 +613,7 @@ public class FixSession implements NetworkHandler {
         setState(SessionState.DISCONNECTED);
         endResend(channel);
         resendRequestedFrom = 0;
+        heartbeatIntervalSeconds = config.getHeartbeatInterval();
 
         if (config.isResetOnDisconnect()) {
             resetSequenceNumbers();
@@ -692,6 +705,9 @@ public class FixSession implements NetworkHandler {
                 if (!message.getBool(FixTags.POSS_DUP_FLAG)) {
                     log.warn("[{}] Sequence number too low: expected={}, received={}",
                             config.getSessionId(), expectedIncomingSeqNum.get(), seqNum);
+                    // Tell the counterparty why before the connection goes
+                    sendLogout("MsgSeqNum too low, expecting " + expectedIncomingSeqNum.get()
+                            + " but received " + seqNum);
                     disconnect("Sequence number too low");
                     return;
                 }
@@ -1053,6 +1069,13 @@ public class FixSession implements NetworkHandler {
 
         SessionState currentState = state.get();
 
+        if (config.isAcceptor() && heartbeatInt > 0 && heartbeatInt != heartbeatIntervalSeconds) {
+            // The initiator proposes the interval; the Logon sent back below confirms it
+            log.info("[{}] Heartbeat interval {} s from the initiator's Logon (configured {} s)",
+                    config.getSessionId(), heartbeatInt, config.getHeartbeatInterval());
+            heartbeatIntervalSeconds = heartbeatInt;
+        }
+
         if (resetSeqNum || config.isResetOnLogon()) {
             log.info("[{}] Resetting sequence numbers", config.getSessionId());
             if (config.isInitiator()) {
@@ -1167,11 +1190,48 @@ public class FixSession implements NetworkHandler {
         }
 
         // A request that arrives while an earlier answer is paused replaces it
+        resendBeginSeqNo = beginSeqNo;
         resendNextSeqNo = beginSeqNo;
         resendGapFromSeqNo = beginSeqNo;
         resendEndSeqNo = endSeqNo;
+        findStaleEntries();
         state.compareAndSet(SessionState.LOGGED_ON, SessionState.RESENDING);
         continueResend();
+    }
+
+    /**
+     * Count the journal entries of the requested range that precede the last sequence reset:
+     * within one numbering the entries of a range come in increasing order, so the last entry
+     * whose number is not above the one before it is where the current numbering starts.
+     */
+    private void findStaleEntries() {
+        resendStaleEntries = 0;
+        if (logStore == null || !config.isLogMessages()) {
+            return;
+        }
+        resendEntryIndex = 0;
+        resendScanPrevSeqNo = 0;
+        logStore.replay(config.getSessionId(), LogEntry.Direction.OUTBOUND, resendBeginSeqNo, resendEndSeqNo,
+                entry -> {
+                    if (inResendRange(entry)) {
+                        if (entry.getSequenceNumber() <= resendScanPrevSeqNo) {
+                            resendStaleEntries = resendEntryIndex;
+                        }
+                        resendScanPrevSeqNo = entry.getSequenceNumber();
+                        resendEntryIndex++;
+                    }
+                    return true;
+                });
+        if (resendStaleEntries > 0) {
+            log.info("[{}] Resend skips {} journal entries from before the last sequence reset",
+                    config.getSessionId(), resendStaleEntries);
+        }
+    }
+
+    private boolean inResendRange(LogEntry entry) {
+        int seqNum = entry.getSequenceNumber();
+        return entry.getDirection() == LogEntry.Direction.OUTBOUND
+                && seqNum >= resendBeginSeqNo && seqNum <= resendEndSeqNo;
     }
 
     /**
@@ -1187,7 +1247,9 @@ public class FixSession implements NetworkHandler {
         resendPaused = false;
 
         if (logStore != null && config.isLogMessages() && resendNextSeqNo <= resendEndSeqNo) {
-            logStore.replay(config.getSessionId(), LogEntry.Direction.OUTBOUND, resendNextSeqNo, resendEndSeqNo,
+            // From the start of the range each time, so entries keep the positions the scan gave them
+            resendEntryIndex = 0;
+            logStore.replay(config.getSessionId(), LogEntry.Direction.OUTBOUND, resendBeginSeqNo, resendEndSeqNo,
                     this::resendEntry);
         }
         if (!resendPaused) {
@@ -1214,9 +1276,12 @@ public class FixSession implements NetworkHandler {
 
     /** One journal entry of the range being resent; false pauses the replay on a full ring. */
     private boolean resendEntry(LogEntry entry) {
+        if (!inResendRange(entry)) {
+            return true;
+        }
         int seqNum = entry.getSequenceNumber();
-        if (seqNum < resendNextSeqNo || seqNum > resendEndSeqNo
-                || entry.getDirection() != LogEntry.Direction.OUTBOUND) {
+        if (resendEntryIndex++ < resendStaleEntries || seqNum < resendNextSeqNo) {
+            // sent before the last sequence reset, or dealt with before the answer paused
             return true;
         }
 
@@ -1565,7 +1630,7 @@ public class FixSession implements NetworkHandler {
 
         sendAdminMessage(FixTags.MSG_TYPE_LOGON, msg -> {
             msg.setField(FixTags.ENCRYPT_METHOD, 0); // None
-            msg.setField(FixTags.HEARTBT_INT, config.getHeartbeatInterval());
+            msg.setField(FixTags.HEARTBT_INT, heartbeatIntervalSeconds);
             if (config.isResetOnLogon()) {
                 msg.setField(FixTags.RESET_SEQ_NUM_FLAG, "Y");
             }
@@ -1659,6 +1724,63 @@ public class FixSession implements NetworkHandler {
         msg.setField(FixTags.NEW_SEQ_NO, newSeqNo);
 
         commitMessage(msg);
+        return true;
+    }
+
+    /**
+     * Refuse a received message at the session level, for an application that finds it
+     * malformed: a required tag missing, a value in the wrong format.
+     *
+     * @param message the message being refused (during its onMessage callback)
+     * @param refTagId the tag at fault, or 0 if none in particular
+     * @param rejectReason a SessionRejectReason, e.g. FixTags.SESSION_REJECT_REASON_REQUIRED_TAG_MISSING
+     */
+    public void rejectMessage(IncomingFixMessage message, int refTagId, int rejectReason, String text) {
+        int refSeqNum = message.getSeqNum();
+        String refMsgType = message.getMsgType();
+        log.warn("[{}] Sending Reject: RefSeqNum={}, RefTagID={}, Reason={}, Text={}",
+                config.getSessionId(), refSeqNum, refTagId, rejectReason, text);
+
+        sendAdminMessage(FixTags.MSG_TYPE_REJECT, msg -> {
+            msg.setField(FixTags.REF_SEQ_NUM, refSeqNum);
+            if (refTagId > 0) {
+                msg.setField(FixTags.RefTagID, refTagId);
+            }
+            if (refMsgType != null) {
+                msg.setField(FixTags.REF_MSG_TYPE, refMsgType);
+            }
+            msg.setField(FixTags.SESSION_REJECT_REASON, rejectReason);
+            if (text != null) {
+                msg.setField(FixTags.TEXT, text);
+            }
+        });
+    }
+
+    /** BusinessRejectReason(380): the application does not handle this message type. */
+    public static final int BUSINESS_REJECT_UNSUPPORTED_MESSAGE_TYPE = 3;
+
+    /**
+     * Refuse a well-formed message the application cannot act on, with a
+     * BusinessMessageReject (35=j).
+     *
+     * @param message the message being refused (during its onMessage callback)
+     * @param businessRejectReason a BusinessRejectReason, e.g. {@link #BUSINESS_REJECT_UNSUPPORTED_MESSAGE_TYPE}
+     * @return false if the ring buffer is full or the session cannot send
+     */
+    public boolean businessReject(IncomingFixMessage message, int businessRejectReason, String text) {
+        int refSeqNum = message.getSeqNum();
+        String refMsgType = message.getMsgType();
+        RingBufferOutgoingMessage reject = tryClaimMessage(FixTags.MSG_TYPE_BUSINESS_REJECT);
+        if (reject == null) {
+            return false;
+        }
+        reject.setField(FixTags.REF_SEQ_NUM, refSeqNum);
+        reject.setField(FixTags.REF_MSG_TYPE, refMsgType);
+        reject.setField(FixTags.BUSINESS_REJECT_REASON, businessRejectReason);
+        if (text != null) {
+            reject.setField(FixTags.TEXT, text);
+        }
+        commitMessage(reject);
         return true;
     }
 
@@ -1833,7 +1955,7 @@ public class FixSession implements NetworkHandler {
         }
 
         long now = clockProvider.currentTimeMillis();
-        long heartbeatMs = config.getHeartbeatInterval() * 1000L;
+        long heartbeatMs = heartbeatIntervalSeconds * 1000L;
 
         // Send heartbeat if we haven't sent anything in a while
         if (now - lastSentTime > heartbeatMs) {

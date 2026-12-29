@@ -321,12 +321,16 @@ CREATED ─► DISCONNECTED ─► CONNECTING ─► CONNECTED ─► LOGON_SENT
 TestRequest, gap detection with ResendRequest, replay of its own outbound messages from the
 `LogStore` on a peer's ResendRequest (in MsgSeqNum order: application messages resent with
 PossDupFlag and OrigSendingTime, each run of administrative messages replaced by a gap fill
-whose NewSeqNo is the next number; resends and gap fills are not journalled; a resend that
-fills the ring pauses and continues after the next drain),
+whose NewSeqNo is the next number; journal entries from before the last sequence reset are
+left out; resends and gap fills are not journalled; a resend that fills the ring pauses and
+continues after the next drain),
 SequenceReset, session-level Reject, CompID validation, and the reset options
 (`reset-on-logon`, `reset-on-logout`, `reset-on-disconnect`). Sequence numbers are recovered
-from the journal on start. Application code registers a `MessageListener` and a
-`SessionStateListener`.
+from the journal on start. An acceptor takes the heartbeat interval from the initiator's Logon
+and confirms it in its own. A message numbered below the expected one without PossDupFlag ends
+the session with a Logout that says so. Application code registers a `MessageListener` and a
+`SessionStateListener`; the listener is also handed administrative messages, and can refuse a
+message with `rejectMessage` (session-level Reject) or `businessReject` (BusinessMessageReject).
 
 **Engine.** `FixEngine` creates sessions from config, connects initiators and reconnects them,
 and starts acceptors. A one-thread scheduler checks heartbeats every second and, when no
@@ -624,7 +628,8 @@ described above.
   `LOGGED_IN`, and an acceptor does the same on the first bytes it receives. The code comments
   mark this as a simplification.
 - **The journal has no lookup by sequence number.** `FixSession` asks the store for the
-  requested range only, but `ChronicleLogStore.replayStream` (and `getLatest`) still read the
+  requested range only (twice: once to find entries from before the last sequence reset, once
+  to resend), but `ChronicleLogStore.replayStream` (and `getLatest`) still read the
   queue from its start, on the event loop. A resend on a long session stalls the other
   sessions on that loop while the store reads up to the range, once per ring-full of resent
   messages.
