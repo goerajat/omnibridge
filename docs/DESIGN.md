@@ -318,7 +318,11 @@ CREATED ─► DISCONNECTED ─► CONNECTING ─► CONNECTED ─► LOGON_SENT
 ```
 
 `FixSession` implements the session-level protocol: Logon and Logout, Heartbeat and
-TestRequest, gap detection with ResendRequest, replay of its own outbound messages from the
+TestRequest, gap detection with ResendRequest (one open-ended request per gap; the messages
+that arrive ahead of the expected number are dropped and taken from the peer's resend, except
+a ResendRequest, which is answered at once, and a Logout, which ends the session, neither
+moving the expected number; a request that brings nothing for a heartbeat interval is sent
+again from the number then expected), replay of its own outbound messages from the
 `LogStore` on a peer's ResendRequest (in MsgSeqNum order: application messages resent with
 PossDupFlag and OrigSendingTime, each run of administrative messages replaced by a gap fill
 whose NewSeqNo is the next number; journal entries from before the last sequence reset are
@@ -673,10 +677,6 @@ described above.
   (the legacy `FixEngine(EngineConfig)` path) still reads a stream from its start for a
   sequence range and for the latest entry, and so does `ChronicleLogStore` for a replay of
   both directions at once, by time, or after its index overflowed.
-- **A gap drops the messages that follow it.** On a higher-than-expected sequence number the
-  session sends one ResendRequest (from the expected number, to infinity) and discards that
-  message and the ones behind it, relying on the peer to resend them. If the peer never
-  answers, the request is not repeated until the session reconnects.
 - **The F-Stack transport is never shut down** (F-Stack's shutdown path double-frees), needs
   root, and does not support TLS. It is a measured experiment, not a default.
 - **Test coverage is uneven.** FIX, network and persistence have unit tests; the OUCH and SBE
