@@ -72,8 +72,9 @@ public class AeronTransport {
     }
 
     public void publishEntry(DirectBuffer buffer, int offset, int length) {
-        for (SubscriberConnection sub : subscribers) {
-            sub.offerData(buffer, offset, length);
+        // an indexed loop: no iterator on the write path
+        for (int i = 0, n = subscribers.size(); i < n; i++) {
+            subscribers.get(i).offerLive(buffer, offset, length);
         }
     }
 

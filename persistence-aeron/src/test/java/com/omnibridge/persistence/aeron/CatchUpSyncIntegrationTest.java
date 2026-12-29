@@ -143,6 +143,184 @@ class CatchUpSyncIntegrationTest {
                 aeronRemoteStore.getStore(), PUB_PREFIX + "MIXED-SESSION");
     }
 
+    // ==================== Engine restart, store keeps running ====================
+
+    @Test
+    @DisplayName("Engine restart with its journal intact: the store does not get the entries again")
+    void testEngineRestartWithIntactJournal_noDuplicatesAtStore() throws Exception {
+        startRemoteStore();
+        startLocalStore();
+        Thread.sleep(1000); // Let connection establish
+
+        for (int i = 1; i <= 50; i++) {
+            writeEntry(aeronLogStore, "ENGINE-RESTART", i, LogEntry.Direction.OUTBOUND, "before-" + i);
+        }
+        awaitReplication(aeronRemoteStore, 50, 10000);
+        assertEquals(50, aeronRemoteStore.getStore().getEntryCount(PUB_PREFIX + "ENGINE-RESTART"));
+
+        // The engine process restarts; its local journal is still there, and the store never stopped
+        log.info("Restarting the engine with its journal intact...");
+        aeronLogStore.stop();
+        aeronLogStore = null;
+        Thread.sleep(1000);
+        startLocalStore();
+
+        // Give the reconnect and whatever catch-up it triggers time to finish
+        Thread.sleep(5000);
+
+        assertEquals(50, aeronRemoteStore.getStore().getEntryCount(PUB_PREFIX + "ENGINE-RESTART"),
+                "entries at the store after the engine restarted (it had all 50 already)");
+
+        // and replication carries on from where it was
+        for (int i = 51; i <= 60; i++) {
+            writeEntry(aeronLogStore, "ENGINE-RESTART", i, LogEntry.Direction.OUTBOUND, "after-" + i);
+        }
+        Thread.sleep(3000);
+        assertEquals(60, aeronRemoteStore.getStore().getEntryCount(PUB_PREFIX + "ENGINE-RESTART"));
+        assertEntriesMatch(aeronLogStore.getLocalStore(), "ENGINE-RESTART",
+                aeronRemoteStore.getStore(), PUB_PREFIX + "ENGINE-RESTART");
+    }
+
+    @Test
+    @DisplayName("Store restart with its data intact: both directions' missed entries arrive, whatever their numbers")
+    void testStoreRestartWithIntactData_bothDirectionsCaughtUp() throws Exception {
+        startRemoteStore();
+        startLocalStore();
+        Thread.sleep(1000);
+
+        // A session whose two directions are at different sequence numbers
+        for (int i = 1; i <= 100; i++) {
+            writeEntry(aeronLogStore, "TWO-WAY", i, LogEntry.Direction.INBOUND, "in-" + i);
+        }
+        for (int i = 1; i <= 50; i++) {
+            writeEntry(aeronLogStore, "TWO-WAY", i, LogEntry.Direction.OUTBOUND, "out-" + i);
+        }
+        awaitReplication(aeronRemoteStore, 150, 10000);
+
+        log.info("Stopping the store; its data stays...");
+        aeronRemoteStore.stop();
+        aeronRemoteStore = null;
+        Thread.sleep(1000);
+
+        // Written while the store is down: outbound 51..60 are below the inbound numbers
+        for (int i = 51; i <= 60; i++) {
+            writeEntry(aeronLogStore, "TWO-WAY", i, LogEntry.Direction.OUTBOUND, "out-" + i);
+        }
+        for (int i = 101; i <= 110; i++) {
+            writeEntry(aeronLogStore, "TWO-WAY", i, LogEntry.Direction.INBOUND, "in-" + i);
+        }
+
+        startRemoteStore();
+        Thread.sleep(8000);
+
+        assertEquals(170, aeronRemoteStore.getStore().getEntryCount(PUB_PREFIX + "TWO-WAY"),
+                "entries at the store: 150 from before and the 20 written while it was down");
+    }
+
+    @Test
+    @DisplayName("Engine restarted three times: the store still holds each entry once")
+    void testEngineRestartedRepeatedly_noDuplicatesAtStore() throws Exception {
+        startRemoteStore();
+        startLocalStore();
+        Thread.sleep(1000);
+
+        int written = 0;
+        for (int round = 1; round <= 3; round++) {
+            for (int i = 0; i < 20; i++) {
+                written++;
+                writeEntry(aeronLogStore, "RESTARTS", written, LogEntry.Direction.OUTBOUND, "r" + round + "-" + written);
+            }
+            awaitStoreCount("RESTARTS", written, 10000);
+
+            aeronLogStore.stop();
+            aeronLogStore = null;
+            Thread.sleep(500);
+            startLocalStore();
+            Thread.sleep(3000);
+            assertEquals(written, aeronRemoteStore.getStore().getEntryCount(PUB_PREFIX + "RESTARTS"),
+                    "entries at the store after engine restart " + round);
+        }
+        assertEntriesMatch(aeronLogStore.getLocalStore(), "RESTARTS",
+                aeronRemoteStore.getStore(), PUB_PREFIX + "RESTARTS");
+    }
+
+    @Test
+    @DisplayName("Store restart after a sequence reset: entries numbered from 1 again still arrive")
+    void testStoreRestartAfterSequenceReset_lowNumbersCaughtUp() throws Exception {
+        startRemoteStore();
+        startLocalStore();
+        Thread.sleep(1000);
+
+        for (int i = 1; i <= 80; i++) {
+            writeEntry(aeronLogStore, "RESET-SESSION", i, LogEntry.Direction.OUTBOUND, "day1-" + i);
+        }
+        awaitStoreCount("RESET-SESSION", 80, 10000);
+
+        aeronRemoteStore.stop();
+        aeronRemoteStore = null;
+        Thread.sleep(1000);
+
+        // The session's numbers start again while the store is down: all below the 80 it holds
+        for (int i = 1; i <= 25; i++) {
+            writeEntry(aeronLogStore, "RESET-SESSION", i, LogEntry.Direction.OUTBOUND, "day2-" + i);
+        }
+
+        startRemoteStore();
+        awaitStoreCount("RESET-SESSION", 105, 15000);
+        assertEntriesMatch(aeronLogStore.getLocalStore(), "RESET-SESSION",
+                aeronRemoteStore.getStore(), PUB_PREFIX + "RESET-SESSION");
+    }
+
+    @Test
+    @DisplayName("Writes continue while the store restarts and catches up: same entries, same order, once each")
+    void testWritesDuringCatchUp_storeMatchesJournalExactly() throws Exception {
+        startRemoteStore();
+        startLocalStore();
+        Thread.sleep(1000);
+
+        java.util.concurrent.atomic.AtomicBoolean writing = new java.util.concurrent.atomic.AtomicBoolean(true);
+        java.util.concurrent.atomic.AtomicInteger written = new java.util.concurrent.atomic.AtomicInteger();
+        AeronLogStore engine = aeronLogStore;
+        Thread writer = new Thread(() -> {
+            while (writing.get()) {
+                int n = written.incrementAndGet();
+                writeEntry(engine, "BUSY", n, LogEntry.Direction.OUTBOUND, "busy-" + n);
+                if (n % 50 == 0) {
+                    try {
+                        Thread.sleep(1);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+            }
+        }, "busy-writer");
+        writer.start();
+        try {
+            Thread.sleep(1500);
+
+            // The store goes away and comes back with its data, twice, under load
+            for (int restart = 0; restart < 2; restart++) {
+                aeronRemoteStore.stop();
+                aeronRemoteStore = null;
+                Thread.sleep(1500);
+                startRemoteStore();
+                Thread.sleep(4000);
+            }
+        } finally {
+            writing.set(false);
+            writer.join(5000);
+        }
+
+        int total = written.get();
+        assertTrue(total > 1000, "entries written under load: " + total);
+        awaitStoreCount("BUSY", total, 20000);
+        Thread.sleep(1000);
+        assertEquals(total, aeronRemoteStore.getStore().getEntryCount(PUB_PREFIX + "BUSY"),
+                "entries at the store (the engine wrote " + total + ")");
+        assertEntriesMatch(aeronLogStore.getLocalStore(), "BUSY",
+                aeronRemoteStore.getStore(), PUB_PREFIX + "BUSY");
+    }
+
     // ==================== Scenario 2: Store Intra-Day Restart ====================
 
     @Test
@@ -439,6 +617,20 @@ class CatchUpSyncIntegrationTest {
         }
         fail("Replication timeout: expected " + expectedCount + " entries, got " +
                 remoteStore.getEntriesReceived() + " after " + timeoutMs + "ms");
+    }
+
+    /** Wait until the store holds that many entries of the stream (it may hold them from before a restart). */
+    private void awaitStoreCount(String stream, long expected, long timeoutMs) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        long held = -1;
+        while (System.currentTimeMillis() < deadline) {
+            held = aeronRemoteStore.getStore().getEntryCount(PUB_PREFIX + stream);
+            if (held >= expected) {
+                return;
+            }
+            Thread.sleep(50);
+        }
+        fail("Store holds " + held + " entries of " + stream + " after " + timeoutMs + " ms, expected " + expected);
     }
 
     private void assertEntriesMatch(ChronicleLogStore local, String localStream,

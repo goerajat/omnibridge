@@ -27,6 +27,16 @@ public class SubscriberConnection {
     private volatile boolean connected;
     private volatile boolean previouslyConnected;
     private volatile boolean catchUpNeeded;
+
+    // Live: the store holds everything in the engine's journal up to now, so each new entry
+    // is published as it is written. Not live: nothing is published; the catch-up thread
+    // asks the store what it holds, sends the rest of the journal and turns live on again.
+    private volatile boolean live;
+    // Set with live = false when a live publish failed, for the catch-up thread to act on
+    private volatile boolean resyncNeeded;
+    // The position request in flight, 0 for none (catch-up thread only)
+    private long positionRequestId;
+    private long positionRequestSentMs;
     private long lastHeartbeatSentMs;
     private long backpressureCount;
 
@@ -46,6 +56,57 @@ public class SubscriberConnection {
             connected = true;
         }
         return result;
+    }
+
+    /**
+     * The write path: publish an entry if this subscriber is live. An entry that cannot be
+     * published (back pressure, no connection) is not dropped for good: the subscriber goes
+     * out of sync and the catch-up thread sends it, and whatever follows, from the journal.
+     */
+    public void offerLive(DirectBuffer buffer, int offset, int length) {
+        if (!live) {
+            return;
+        }
+        long result = dataPublication.offer(buffer, offset, length);
+        if (result < 0) {
+            handleOfferFailure(result, "data");
+            markOutOfSync();
+        }
+    }
+
+    public boolean isLive() {
+        return live;
+    }
+
+    public void setLive(boolean live) {
+        this.live = live;
+    }
+
+    /** Stop live publishing and have the catch-up thread bring the store up to date. */
+    public void markOutOfSync() {
+        live = false;
+        resyncNeeded = true;
+    }
+
+    public boolean takeResyncNeeded() {
+        if (resyncNeeded) {
+            resyncNeeded = false;
+            return true;
+        }
+        return false;
+    }
+
+    long getPositionRequestId() {
+        return positionRequestId;
+    }
+
+    long getPositionRequestSentMs() {
+        return positionRequestSentMs;
+    }
+
+    void setPositionRequest(long requestId, long sentMs) {
+        this.positionRequestId = requestId;
+        this.positionRequestSentMs = sentMs;
     }
 
     public long offerControl(DirectBuffer buffer, int offset, int length) {
