@@ -273,6 +273,7 @@ java -jar fix-reference-tester-1.0.0-SNAPSHOT-all.jar test [options]
 | `IdleHeartbeatTest` | Heartbeats on an idle session at the HeartBtInt asked for at logon |
 | `LogoutHandshakeTest` | Logout is answered with Logout before the connection closes |
 | `UnknownCompIdLogonTest` | Logon from a SenderCompID with no session is not accepted |
+| `DuplicateLogonTest` | A second connection logging on as a connected session is closed without an answer; the session stays intact |
 
 The tests from `ResendFromEngineTest` down change sequence numbers, disconnect or log out, so
 each logs on a session of its own: the SenderCompID given to `test` with `R` appended (`CLIENT`

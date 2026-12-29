@@ -435,6 +435,7 @@ public class ReferenceTester implements Callable<Integer> {
                 new IdleHeartbeatTest(),
                 new LogoutHandshakeTest(),
                 new UnknownCompIdLogonTest(),
+                new DuplicateLogonTest(),
                 new LogonLogoutTest()   // Run last as it logs out
         );
 

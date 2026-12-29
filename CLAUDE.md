@@ -69,9 +69,9 @@ scripts\test\run-reference-test.bat [test-names]
 ./scripts/test/run-reference-test.sh [test-names]
 ```
 
-Available tests: HeartbeatTest, SequenceNumberTest, NewOrderTest, MarketOrderTest, SellOrderTest, OrderCancelTest, OrderModifyTest, OrderRejectTest, OrderStatusRequestTest, CancelRejectTest, TimeInForceTest, PartialFillTest, FillDelayTest, MultipleOrdersTest, Fix42LogonTest, Fix50LogonTest, MaxMessageSizeTest, TestRequestEchoTest, RequiredTagMissingTest, UnsupportedMsgTypeTest, ResendFromEngineTest, ResendAcrossAdminMessagesTest, LargeResendTest, EngineRequestsResendTest, SequenceTooLowTest, ReconnectWithoutResetTest, SequenceResetTest, IdleHeartbeatTest, LogoutHandshakeTest, UnknownCompIdLogonTest, LogonLogoutTest
+Available tests: HeartbeatTest, SequenceNumberTest, NewOrderTest, MarketOrderTest, SellOrderTest, OrderCancelTest, OrderModifyTest, OrderRejectTest, OrderStatusRequestTest, CancelRejectTest, TimeInForceTest, PartialFillTest, FillDelayTest, MultipleOrdersTest, Fix42LogonTest, Fix50LogonTest, MaxMessageSizeTest, TestRequestEchoTest, RequiredTagMissingTest, UnsupportedMsgTypeTest, ResendFromEngineTest, ResendAcrossAdminMessagesTest, LargeResendTest, EngineRequestsResendTest, SequenceTooLowTest, ReconnectWithoutResetTest, SequenceResetTest, IdleHeartbeatTest, LogoutHandshakeTest, UnknownCompIdLogonTest, DuplicateLogonTest, LogonLogoutTest
 
-The script runs the suite once per FIX version (4.4, 4.2, 5.0 SP2). The session-level tests from ResendFromEngineTest to UnknownCompIdLogonTest each log on a session of their own, SenderCompID + "R" (CLIENTR, CLIENT42R, CLIENT50R in `acceptor.conf`), so they can change sequence numbers and disconnect without disturbing the shared session.
+The script runs the suite once per FIX version (4.4, 4.2, 5.0 SP2). The session-level tests from ResendFromEngineTest to DuplicateLogonTest each log on a session of their own, SenderCompID + "R" (CLIENTR, CLIENT42R, CLIENT50R in `acceptor.conf`), so they can change sequence numbers and disconnect without disturbing the shared session.
 
 Example:
 ```bash

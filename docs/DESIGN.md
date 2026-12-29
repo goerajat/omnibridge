@@ -328,7 +328,10 @@ SequenceReset, session-level Reject, CompID validation, and the reset options
 (`reset-on-logon`, `reset-on-logout`, `reset-on-disconnect`). Sequence numbers are recovered
 from the journal on start. An acceptor takes the heartbeat interval from the initiator's Logon
 and confirms it in its own. A message numbered below the expected one without PossDupFlag ends
-the session with a Logout that says so. Application code registers a `MessageListener` and a
+the session with a Logout that says so. A Logon for an acceptor session that already has a
+connection is refused: the new connection is closed without an answer and the session keeps
+the one it has (a counterparty whose old connection is dead gets in once the heartbeat timeout
+has closed that one). Application code registers a `MessageListener` and a
 `SessionStateListener`; the listener is also handed administrative messages, and can refuse a
 message with `rejectMessage` (session-level Reject) or `businessReject` (BusinessMessageReject).
 

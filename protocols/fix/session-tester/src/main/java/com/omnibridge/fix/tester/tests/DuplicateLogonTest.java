@@ -23,15 +23,16 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Test duplicate logon behavior.
  *
- * <p>Verifies what happens when a second client opens a TCP connection to the acceptor
- * and sends a Logon with the same CompIDs as an already logged-on session. The acceptor
- * silently replaces the session's channel with the new connection, orphaning the original
- * client. This test confirms:</p>
+ * <p>A second client opens a TCP connection to the acceptor and sends a Logon with the same
+ * CompIDs as a session that is already logged on (with ResetSeqNumFlag=Y). The acceptor must
+ * refuse it and leave the session alone:</p>
  * <ol>
- *   <li>The acceptor accepts the duplicate connection (sends Logon response on new socket)</li>
- *   <li>The original session is disrupted (TestRequest gets no Heartbeat response)</li>
- *   <li>The original session can recover by reconnecting</li>
+ *   <li>no Logon is sent back on the second connection;</li>
+ *   <li>the original session stays logged on and still gets a Heartbeat for a TestRequest;</li>
+ *   <li>its sequence numbers carry on as they were.</li>
  * </ol>
+ * <p>Whether the acceptor closes the second connection is reported in the result; this
+ * engine's acceptor does (see FixEngineDuplicateLogonTest and the reference DuplicateLogonTest).</p>
  */
 public class DuplicateLogonTest implements SessionTest {
 
@@ -48,7 +49,7 @@ public class DuplicateLogonTest implements SessionTest {
 
     @Override
     public String getDescription() {
-        return "Tests duplicate logon with same CompIDs on already-connected session";
+        return "Tests that a second logon with the CompIDs of a connected session is refused and the session left intact";
     }
 
     @Override
@@ -74,8 +75,11 @@ public class DuplicateLogonTest implements SessionTest {
             String targetCompId = context.getSession().getConfig().getTargetCompId();
             int heartbeatInterval = context.getSession().getConfig().getHeartbeatInterval();
 
+            int outgoingBefore = context.getOutgoingSeqNum();
+            int expectedIncomingBefore = context.getExpectedIncomingSeqNum();
+
             // Step 2: Open raw socket and send duplicate logon
-            boolean acceptorResponded = false;
+            boolean closedByAcceptor = false;
             try (Socket rawSocket = new Socket(host, port)) {
                 rawSocket.setSoTimeout(5000);
 
@@ -83,87 +87,83 @@ public class DuplicateLogonTest implements SessionTest {
                 OutputStream out = rawSocket.getOutputStream();
                 out.write(logonMsg);
                 out.flush();
-
                 log.info("Sent duplicate Logon on raw socket to {}:{}", host, port);
 
-                // Step 3: Read response from raw socket
+                // Step 3: The acceptor must not answer it with a Logon
                 InputStream in = rawSocket.getInputStream();
                 byte[] response = new byte[4096];
+                StringBuilder received = new StringBuilder();
                 try {
-                    int bytesRead = in.read(response);
-                    if (bytesRead > 0) {
-                        String responseStr = new String(response, 0, bytesRead);
-                        acceptorResponded = responseStr.contains("35=A" + SOH);
-                        log.info("Raw socket received {} bytes, contains Logon response: {}",
-                                bytesRead, acceptorResponded);
+                    int bytesRead;
+                    while ((bytesRead = in.read(response)) > 0) {
+                        received.append(new String(response, 0, bytesRead));
                     }
+                    closedByAcceptor = true;
                 } catch (java.net.SocketTimeoutException e) {
-                    log.warn("No response from acceptor on raw socket within timeout");
+                    log.info("Duplicate connection still open after 5 s");
+                } catch (java.io.IOException e) {
+                    closedByAcceptor = true; // reset
                 }
+                log.info("Duplicate connection: {} bytes received, closed by acceptor: {}",
+                        received.length(), closedByAcceptor);
 
-                if (!acceptorResponded) {
+                if (received.indexOf("35=A" + SOH) >= 0) {
                     return TestResult.failed(getName(),
-                            "Acceptor did not send Logon response on duplicate connection",
+                            "Acceptor answered a duplicate logon with a Logon: a second connection can take over a live session",
                             System.currentTimeMillis() - startTime);
                 }
-
-                // Step 4: Verify original session is disrupted — send TestRequest,
-                // expect no Heartbeat because the acceptor now routes responses to the raw socket
-                CountDownLatch heartbeatReceived = new CountDownLatch(1);
-                AtomicReference<String> receivedTestReqId = new AtomicReference<>();
-
-                MessageListener listener = new MessageListener() {
-                    @Override
-                    public void onMessage(FixSession session, IncomingFixMessage message) {
-                        if (FixTags.MSG_TYPE_HEARTBEAT.equals(message.getMsgType())) {
-                            CharSequence id = message.getCharSequence(FixTags.TEST_REQ_ID);
-                            receivedTestReqId.set(id != null ? id.toString() : null);
-                            heartbeatReceived.countDown();
-                        }
-                    }
-                };
-
-                context.getSession().addMessageListener(listener);
-                try {
-                    String sentTestReqId = context.sendTestRequest();
-                    log.info("Sent TestRequest (id={}) on original session after duplicate logon", sentTestReqId);
-
-                    // Wait only 5 seconds — if the session is orphaned, no heartbeat arrives
-                    boolean gotHeartbeat = heartbeatReceived.await(5, TimeUnit.SECONDS);
-
-                    if (gotHeartbeat) {
-                        log.info("Original session unexpectedly received Heartbeat — session was NOT disrupted");
-                        // Acceptor may have kept both channels active — still a valid observation
-                        // The test passes because the acceptor accepted the duplicate
-                    } else {
-                        log.info("Original session did NOT receive Heartbeat — confirms session disrupted by duplicate logon");
-                    }
-                } finally {
-                    context.getSession().removeMessageListener(listener);
-                }
-
             } // raw socket closed here
 
-            // Step 5: Recovery — reconnect the original session
-            log.info("Recovering original session after duplicate logon");
-            context.disconnect();
-            context.sleep(500);
-            context.connect();
-
-            if (!context.waitForLogon()) {
+            // Step 4: The original session must be untouched: still logged on, and a
+            // TestRequest on it still gets its Heartbeat
+            if (!context.isLoggedOn()) {
                 return TestResult.failed(getName(),
-                        "Original session could not recover after duplicate logon disruption",
+                        "Original session lost its logon after a duplicate logon was attempted",
                         System.currentTimeMillis() - startTime);
             }
 
-            if (!context.isLoggedOn()) {
+            CountDownLatch heartbeatReceived = new CountDownLatch(1);
+            AtomicReference<String> sentTestReqId = new AtomicReference<>();
+            MessageListener listener = new MessageListener() {
+                @Override
+                public void onMessage(FixSession session, IncomingFixMessage message) {
+                    if (FixTags.MSG_TYPE_HEARTBEAT.equals(message.getMsgType())) {
+                        CharSequence id = message.getCharSequence(FixTags.TEST_REQ_ID);
+                        if (id != null && id.toString().equals(sentTestReqId.get())) {
+                            heartbeatReceived.countDown();
+                        }
+                    }
+                }
+            };
+
+            context.getSession().addMessageListener(listener);
+            try {
+                sentTestReqId.set(context.sendTestRequest());
+                log.info("Sent TestRequest (id={}) on original session after duplicate logon", sentTestReqId.get());
+                if (!heartbeatReceived.await(5, TimeUnit.SECONDS)) {
+                    return TestResult.failed(getName(),
+                            "Original session got no Heartbeat for a TestRequest after a duplicate logon was attempted",
+                            System.currentTimeMillis() - startTime);
+                }
+            } finally {
+                context.getSession().removeMessageListener(listener);
+            }
+
+            // Step 5: Sequence numbers carried on: one TestRequest out, one Heartbeat in
+            context.sleep(200);
+            int outgoingAfter = context.getOutgoingSeqNum();
+            int expectedIncomingAfter = context.getExpectedIncomingSeqNum();
+            if (outgoingAfter != outgoingBefore + 1 || expectedIncomingAfter != expectedIncomingBefore + 1) {
                 return TestResult.failed(getName(),
-                        "Session not logged on after recovery",
+                        String.format("Sequence numbers disturbed by the duplicate logon: outgoing %d->%d, "
+                                        + "expected incoming %d->%d (each should advance by one)",
+                                outgoingBefore, outgoingAfter, expectedIncomingBefore, expectedIncomingAfter),
                         System.currentTimeMillis() - startTime);
             }
 
             return TestResult.passed(getName(),
-                    "Duplicate logon accepted by acceptor, original session disrupted and recovered",
+                    "Duplicate logon refused (" + (closedByAcceptor ? "connection closed by acceptor"
+                            : "connection left open, no answer") + "), original session intact",
                     System.currentTimeMillis() - startTime);
 
         } catch (Exception e) {

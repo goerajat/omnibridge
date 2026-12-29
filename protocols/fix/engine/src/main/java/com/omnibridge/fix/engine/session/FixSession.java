@@ -88,6 +88,8 @@ public class FixSession implements NetworkHandler {
     // Logon asked for (the acceptor's Logon confirms it)
     private volatile int heartbeatIntervalSeconds;
 
+    private final AtomicInteger duplicateLogonsRefused = new AtomicInteger();
+
     // Expected incoming number for which a ResendRequest has gone out; 0 for none. Read only
     // when a gap is seen; cleared wherever the expected number is set from outside the stream.
     private volatile int resendRequestedFrom;
@@ -386,6 +388,31 @@ public class FixSession implements NetworkHandler {
      */
     public TcpChannel getChannel() {
         return channel;
+    }
+
+    /**
+     * Whether a counterparty is connected on this session: a channel that is still open, in
+     * any state from connected to logout sent. An acceptor refuses another logon for the
+     * session while this holds.
+     */
+    public boolean hasActiveConnection() {
+        TcpChannel ch = channel;
+        if (ch == null || ch.isClosed()) {
+            return false;
+        }
+        SessionState current = state.get();
+        return current != SessionState.CREATED && current != SessionState.DISCONNECTED
+                && current != SessionState.CONNECTING && current != SessionState.STOPPED;
+    }
+
+    /** Called by the acceptor when it closes a second connection that logged on as this session. */
+    public void onDuplicateLogonRefused() {
+        duplicateLogonsRefused.incrementAndGet();
+    }
+
+    /** Connections refused because the session already had one. */
+    public int getDuplicateLogonsRefused() {
+        return duplicateLogonsRefused.get();
     }
 
     public long getLocalMessagesSentCount() {
