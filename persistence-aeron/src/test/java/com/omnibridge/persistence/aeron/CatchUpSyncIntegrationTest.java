@@ -173,7 +173,9 @@ class CatchUpSyncIntegrationTest {
         // Phase 4: Restart remote store with FRESH data directory
         // (simulates a clean restart where the store lost its state)
         deleteRecursive(remoteStoreDir.toFile());
-        Files.createDirectories(remoteStoreDir);
+        // A new directory, not the old one recreated: on Windows a stopped Chronicle queue's
+        // files stay mapped and cannot be deleted, so the old path would still hold them
+        remoteStoreDir = Files.createTempDirectory("aeron-fresh-");
 
         log.info("Restarting remote store...");
         startRemoteStore();
@@ -217,7 +219,9 @@ class CatchUpSyncIntegrationTest {
 
         // Phase 3: Restart remote — catch-up should replay ALL entries from ALL streams
         deleteRecursive(remoteStoreDir.toFile());
-        Files.createDirectories(remoteStoreDir);
+        // A new directory, not the old one recreated: on Windows a stopped Chronicle queue's
+        // files stay mapped and cannot be deleted, so the old path would still hold them
+        remoteStoreDir = Files.createTempDirectory("aeron-fresh-");
         startRemoteStore();
 
         awaitReplication(aeronRemoteStore, 70, 20000); // 30+30+10
@@ -251,7 +255,9 @@ class CatchUpSyncIntegrationTest {
         }
 
         deleteRecursive(remoteStoreDir.toFile());
-        Files.createDirectories(remoteStoreDir);
+        // A new directory, not the old one recreated: on Windows a stopped Chronicle queue's
+        // files stay mapped and cannot be deleted, so the old path would still hold them
+        remoteStoreDir = Files.createTempDirectory("aeron-fresh-");
         startRemoteStore();
 
         // Wait for catch-up of all 40 entries

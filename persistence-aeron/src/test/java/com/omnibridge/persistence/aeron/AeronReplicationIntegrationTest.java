@@ -504,7 +504,9 @@ class AeronReplicationIntegrationTest {
 
         // Delete local cache
         deleteRecursive(localCacheDir.toFile());
-        Files.createDirectories(localCacheDir);
+        // A new directory, not the old one recreated: on Windows a stopped Chronicle queue's
+        // files stay mapped and cannot be deleted, so the old path would still hold them
+        localCacheDir = Files.createTempDirectory("aeron-fresh-");
 
         // Create new AeronLogStore with same config, fresh local cache
         PersistenceConfig persistenceConfig = PersistenceConfig.builder()
