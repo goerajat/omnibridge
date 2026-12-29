@@ -1,6 +1,7 @@
 package com.omnibridge.fix.tester.tests;
 
 import com.omnibridge.fix.message.FixTags;
+import com.omnibridge.fix.message.FixTimestamp;
 import com.omnibridge.fix.message.RingBufferOutgoingMessage;
 import com.omnibridge.fix.tester.SessionTest;
 import com.omnibridge.fix.tester.TestContext;
@@ -8,7 +9,6 @@ import com.omnibridge.fix.tester.TestResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.time.Instant;
 
 /**
  * Test outgoing sequence number increment correctness.
@@ -65,7 +65,7 @@ public class OutgoingMessageCountTest implements SessionTest {
                 msg.setField(FixTags.Side, FixTags.SIDE_BUY);
                 msg.setField(FixTags.OrderQty, 100);
                 msg.setField(FixTags.OrdType, FixTags.ORD_TYPE_MARKET);
-                msg.setField(FixTags.TransactTime, Instant.now().toString());
+                msg.setField(FixTags.TransactTime, FixTimestamp.now());
                 context.commitMessage(msg);
             }
 

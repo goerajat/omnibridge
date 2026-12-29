@@ -1,6 +1,7 @@
 package com.omnibridge.fix.tester.tests;
 
 import com.omnibridge.fix.message.FixTags;
+import com.omnibridge.fix.message.FixTimestamp;
 import com.omnibridge.fix.message.RingBufferOutgoingMessage;
 import com.omnibridge.fix.tester.SessionTest;
 import com.omnibridge.fix.tester.TestContext;
@@ -8,7 +9,6 @@ import com.omnibridge.fix.tester.TestResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.time.Instant;
 
 /**
  * Test ring buffer backpressure handling.
@@ -89,7 +89,7 @@ public class BackpressureTest implements SessionTest {
                 claimedMsg.setField(FixTags.OrderQty, 1);
                 claimedMsg.setField(FixTags.OrdType, FixTags.ORD_TYPE_LIMIT);
                 claimedMsg.setField(FixTags.Price, "100.00");
-                claimedMsg.setField(FixTags.TransactTime, Instant.now().toString());
+                claimedMsg.setField(FixTags.TransactTime, FixTimestamp.now());
                 context.commitMessage(claimedMsg);
                 successCount++;
             }

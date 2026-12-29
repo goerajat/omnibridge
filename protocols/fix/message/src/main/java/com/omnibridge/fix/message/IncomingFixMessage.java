@@ -8,13 +8,13 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
 /**
- * Read-only poolable FIX message for incoming message processing.
+ * Read-only, reusable FIX message for incoming message processing.
  *
  * <p>This class is designed for high-performance parsing and access of incoming FIX messages.
  * Key features:</p>
  * <ul>
  *   <li>Read-only access - only get* methods, no setters</li>
- *   <li>Poolable - can be acquired from and released back to a pool</li>
+ *   <li>Reusable - {@link #reset()} and wrap again; a session parses into one instance</li>
  *   <li>Zero-allocation field access using {@link ByteBufferCharSequence}</li>
  *   <li>Direct ByteBuffer access without intermediate byte array copies</li>
  *   <li>Eight CharSequence wrappers reused across messages (more are allocated past that)</li>
@@ -88,10 +88,6 @@ public final class IncomingFixMessage {
     // Pool of CharSequence wrappers for returning field values
     private final ByteBufferCharSequence[] charSeqPool;
     private int charSeqPoolIndex;
-
-    // Pool management
-    private volatile boolean inUse;
-    private IncomingMessagePool ownerPool;
 
     /**
      * Create a new IncomingFixMessage with default settings.
@@ -220,23 +216,6 @@ public final class IncomingFixMessage {
             charSeqPool[i].reset();
         }
         charSeqPoolIndex = 0;
-    }
-
-    /**
-     * Release this message back to its pool.
-     *
-     * <p>After calling release(), the message and all CharSequence values
-     * obtained from it should not be used further.</p>
-     */
-    public void release() {
-        if (ownerPool != null) {
-            reset();
-            inUse = false;
-            ownerPool.release(this);
-        } else {
-            reset();
-            inUse = false;
-        }
     }
 
     // ==================== Field Accessors ====================
@@ -626,33 +605,6 @@ public final class IncomingFixMessage {
      */
     public int getLength() {
         return length;
-    }
-
-    // ==================== Pool Management ====================
-
-    /**
-     * Check if this message is currently in use.
-     *
-     * @return true if in use
-     */
-    public boolean isInUse() {
-        return inUse;
-    }
-
-    /**
-     * Mark this message as in use (called by pool).
-     */
-    void markInUse() {
-        inUse = true;
-    }
-
-    /**
-     * Set the owner pool (called by pool).
-     *
-     * @param pool the owning pool
-     */
-    void setOwnerPool(IncomingMessagePool pool) {
-        this.ownerPool = pool;
     }
 
     // ==================== Private Methods ====================

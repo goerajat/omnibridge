@@ -240,6 +240,7 @@ protocol and persistence logic attach to the send path without touching the call
 | `OutgoingFrameHandler` | once per record, before its first byte is written; may edit the payload or consume a control record | FIX stamps MsgSeqNum here |
 | `OutgoingMessageListener` | for each sent payload | writing the outbound journal entry |
 | `FrameWrittenListener` | when the record's last byte has been accepted by the socket | stage timing |
+| drain listener (`setDrainListener`) | at the end of each drain by the loop, when the space of the records just written is free | FIX continues a resend that stopped on a full ring |
 
 Two refinements came out of latency measurements and are worth knowing:
 
@@ -302,9 +303,9 @@ the stream.
 **Decoding.** The session returns its read cap (`read-cap-bytes`, default 2048) from
 `getNumBytesToRead`, so one read may bring several messages. `FixReader` finds message
 boundaries (BeginString, BodyLength, CheckSum) and keeps any partial message for the next
-read. Each complete message is wrapped by a pooled `IncomingFixMessage`, which indexes tag
+read. Each complete message is wrapped by the session's one `IncomingFixMessage`, which indexes tag
 positions once and then serves `getInt`, `getCharSequence` and the rest straight from the
-buffer. The message is valid only during the callback and is returned to the pool afterwards.
+buffer. The message is valid only during the callback and is reset for the next one afterwards.
 The cap bounds how long the first reply waits behind a burst; reads that fill it are counted
 (`getReadCapHits()`, `omnibridge.network.read_cap_reached.total`).
 
@@ -318,11 +319,21 @@ CREATED ─► DISCONNECTED ─► CONNECTING ─► CONNECTED ─► LOGON_SENT
 
 `FixSession` implements the session-level protocol: Logon and Logout, Heartbeat and
 TestRequest, gap detection with ResendRequest, replay of its own outbound messages from the
-`LogStore` on a peer's ResendRequest (administrative messages become gap fills),
+`LogStore` on a peer's ResendRequest (in MsgSeqNum order: application messages resent with
+PossDupFlag and OrigSendingTime, each run of administrative messages replaced by a gap fill
+whose NewSeqNo is the next number; journal entries from before the last sequence reset are
+left out; resends and gap fills are not journalled; a resend that fills the ring pauses and
+continues after the next drain),
 SequenceReset, session-level Reject, CompID validation, and the reset options
 (`reset-on-logon`, `reset-on-logout`, `reset-on-disconnect`). Sequence numbers are recovered
-from the journal on start. Application code registers a `MessageListener` and a
-`SessionStateListener`.
+from the journal on start. An acceptor takes the heartbeat interval from the initiator's Logon
+and confirms it in its own. A message numbered below the expected one without PossDupFlag ends
+the session with a Logout that says so. A Logon for an acceptor session that already has a
+connection is refused: the new connection is closed without an answer and the session keeps
+the one it has (a counterparty whose old connection is dead gets in once the heartbeat timeout
+has closed that one). Application code registers a `MessageListener` and a
+`SessionStateListener`; the listener is also handed administrative messages, and can refuse a
+message with `rejectMessage` (session-level Reject) or `businessReject` (BusinessMessageReject).
 
 **Engine.** `FixEngine` creates sessions from config, connects initiators and reconnects them,
 and starts acceptors. A one-thread scheduler checks heartbeats every second and, when no
@@ -523,8 +534,8 @@ non-blocking; anything slow belongs on another thread, which then sends through 
 The rules the hot path is held to, each traced to a measurement in
 `docs/latency-baseline.md`:
 
-- **No allocation per message, and none per loop iteration.** Flyweights, pooled incoming
-  messages, thread-local outgoing wrappers, interned MsgTypes, array-based listener lists,
+- **No allocation per message, and none per loop iteration.** Flyweights, one reused incoming
+  message per session, thread-local outgoing wrappers, interned MsgTypes, array-based listener lists,
   garbage-free selector polling. A busy-spin loop runs millions of iterations a second, so
   even one iterator per pass becomes a steady stream of young collections.
 - **No hand-off between threads where one thread can do the work.** Replies committed in a
@@ -619,17 +630,16 @@ described above.
 - **OUCH has no SoupBinTCP login.** `OuchSession.sendLogin()` moves an initiator straight to
   `LOGGED_IN`, and an acceptor does the same on the first bytes it receives. The code comments
   mark this as a simplification.
-- **`IncomingMessagePool` is backed by an `ArrayBlockingQueue`**, so each incoming FIX message
-  takes and releases a lock on the event loop, although only that thread uses the pool.
-- **FIX resend scans the whole stream.** `processIncomingResendRequest` replays the session's
-  journal from the start and filters by sequence number, on the event loop. A resend on a long
-  session will stall other sessions on that loop for its duration. After the replay it always
-  sends one SequenceReset-GapFill numbered `beginSeqNo` with NewSeqNo set to `endSeqNo`, even
-  when application messages in that range were just resent; that ordering deserves a review
-  against the FIX session specification. With persistence off there is nothing to replay and
-  only the gap fill is sent.
-- **A gap drops the message that revealed it.** On a higher-than-expected sequence number the
-  session sends a ResendRequest and discards the message, relying on the peer to resend it.
+- **The journal has no lookup by sequence number.** `FixSession` asks the store for the
+  requested range only (twice: once to find entries from before the last sequence reset, once
+  to resend), but `ChronicleLogStore.replayStream` (and `getLatest`) still read the
+  queue from its start, on the event loop. A resend on a long session stalls the other
+  sessions on that loop while the store reads up to the range, once per ring-full of resent
+  messages.
+- **A gap drops the messages that follow it.** On a higher-than-expected sequence number the
+  session sends one ResendRequest (from the expected number, to infinity) and discards that
+  message and the ones behind it, relying on the peer to resend them. If the peer never
+  answers, the request is not repeated until the session reconnects.
 - **The F-Stack transport is never shut down** (F-Stack's shutdown path double-frees), needs
   root, and does not support TLS. It is a measured experiment, not a default.
 - **Test coverage is uneven.** FIX, network and persistence have unit tests; the OUCH and SBE

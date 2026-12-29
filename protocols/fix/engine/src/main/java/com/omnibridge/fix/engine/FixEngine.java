@@ -1220,6 +1220,22 @@ public class FixEngine implements Component {
                     return length;
                 }
 
+                if (routedSession.hasActiveConnection()) {
+                    // The session is in use: the connection it has stays as it is, and this
+                    // one is closed without an answer (nothing is told to a caller that has
+                    // only shown it knows the CompIDs). A counterparty whose old connection
+                    // is dead gets in once the heartbeat timeout has closed that one.
+                    log.warn("Refusing duplicate logon for session {} from {}: already connected from {}",
+                            routedSession.getConfig().getSessionId(), channel.getRemoteAddress(),
+                            routedSession.getChannel().getRemoteAddress());
+                    routedSession.onDuplicateLogonRefused();
+                    // Not routed: this channel's disconnect must not reach the session
+                    routedSession = null;
+                    routingFailed = true;
+                    channel.close();
+                    return length;
+                }
+
                 log.info("Routing connection to session {} based on CompIDs: sender={}, target={}",
                         routedSession.getConfig().getSessionId(), senderCompId, targetCompId);
 

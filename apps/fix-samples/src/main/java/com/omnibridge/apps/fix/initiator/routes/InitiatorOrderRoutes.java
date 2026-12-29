@@ -6,13 +6,13 @@ import com.omnibridge.apps.common.demo.MessageEvent;
 import com.omnibridge.apps.common.demo.TrackedOrder;
 import com.omnibridge.fix.engine.session.FixSession;
 import com.omnibridge.fix.message.FixTags;
+import com.omnibridge.fix.message.FixTimestamp;
 import com.omnibridge.fix.message.RingBufferOutgoingMessage;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -154,7 +154,7 @@ public class InitiatorOrderRoutes implements RouteProvider {
                 msg.setField(FixTags.Price, price, 2);
             }
             msg.setField(FixTags.TimeInForce, FixTags.TIF_DAY);
-            msg.setField(FixTags.TransactTime, Instant.now().toString());
+            msg.setField(FixTags.TransactTime, FixTimestamp.now());
 
             session.commitMessage(msg);
 

@@ -4,6 +4,7 @@ import com.omnibridge.fix.engine.session.FixSession;
 import com.omnibridge.fix.engine.session.MessageListener;
 import com.omnibridge.fix.engine.session.SessionState;
 import com.omnibridge.fix.message.FixTags;
+import com.omnibridge.fix.message.FixTimestamp;
 import com.omnibridge.fix.message.IncomingFixMessage;
 import com.omnibridge.fix.message.RingBufferOutgoingMessage;
 import com.omnibridge.fix.tester.SessionTest;
@@ -12,7 +13,6 @@ import com.omnibridge.fix.tester.TestResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -181,7 +181,7 @@ public class ConcurrentOrderTest implements SessionTest {
                                         order.setField(FixTags.Side, FixTags.SIDE_BUY);
                                         order.setField(FixTags.OrderQty, 100 + threadId);
                                         order.setField(FixTags.OrdType, FixTags.ORD_TYPE_MARKET);
-                                        order.setField(FixTags.TransactTime, Instant.now().toString());
+                                        order.setField(FixTags.TransactTime, FixTimestamp.now());
 
                                         sentOrders.add(clOrdId);
                                         session.commitMessage(order);

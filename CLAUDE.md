@@ -69,7 +69,9 @@ scripts\test\run-reference-test.bat [test-names]
 ./scripts/test/run-reference-test.sh [test-names]
 ```
 
-Available tests: HeartbeatTest, SequenceNumberTest, NewOrderTest, MarketOrderTest, SellOrderTest, OrderCancelTest, OrderModifyTest, OrderRejectTest, OrderStatusRequestTest, CancelRejectTest, TimeInForceTest, PartialFillTest, FillDelayTest, MultipleOrdersTest, Fix42LogonTest, Fix50LogonTest, MaxMessageSizeTest, LogonLogoutTest
+Available tests: HeartbeatTest, SequenceNumberTest, NewOrderTest, MarketOrderTest, SellOrderTest, OrderCancelTest, OrderModifyTest, OrderRejectTest, OrderStatusRequestTest, CancelRejectTest, TimeInForceTest, PartialFillTest, FillDelayTest, MultipleOrdersTest, Fix42LogonTest, Fix50LogonTest, MaxMessageSizeTest, TestRequestEchoTest, RequiredTagMissingTest, UnsupportedMsgTypeTest, ResendFromEngineTest, ResendAcrossAdminMessagesTest, LargeResendTest, EngineRequestsResendTest, SequenceTooLowTest, ReconnectWithoutResetTest, SequenceResetTest, IdleHeartbeatTest, LogoutHandshakeTest, UnknownCompIdLogonTest, DuplicateLogonTest, LogonLogoutTest
+
+The script runs the suite once per FIX version (4.4, 4.2, 5.0 SP2). The session-level tests from ResendFromEngineTest to DuplicateLogonTest each log on a session of their own, SenderCompID + "R" (CLIENTR, CLIENT42R, CLIENT50R in `acceptor.conf`), so they can change sequence numbers and disconnect without disturbing the shared session.
 
 Example:
 ```bash
@@ -97,6 +99,13 @@ Example:
 ```bash
 scripts\test\run-session-test.bat all text
 scripts\test\run-session-test.bat HeartbeatTest json
+```
+
+The same tests with QuickFIX/J as the counterparty (our engine as initiator against the reference acceptor on port 9880), so session behaviour is checked against a third-party engine:
+
+```bash
+scripts\test\run-session-test-quickfix.bat [test-names] [report-format]
+./scripts/test/run-session-test-quickfix.sh [test-names] [report-format]
 ```
 
 ## OUCH Latency Testing

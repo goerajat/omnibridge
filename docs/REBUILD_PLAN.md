@@ -4,7 +4,7 @@ A recommended order for building this project from an empty repository with a co
 the prompt to use at each step. It is a recommendation, not the order the repository was
 actually built in. Where it differs from the code as it stands, the difference is deliberate and
 avoids a gap listed in `docs/DESIGN.md` section 13 (for example a real SoupBinTCP login for
-OUCH, a lock-free incoming message pool, indexed resend lookups, unit tests in every protocol
+OUCH, indexed resend lookups, unit tests in every protocol
 module).
 
 The plan builds bottom-up with two adjustments. The measurement tools (JMH benchmarks, the

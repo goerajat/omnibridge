@@ -3,6 +3,7 @@ package com.omnibridge.fix.tester.tests;
 import com.omnibridge.fix.engine.session.FixSession;
 import com.omnibridge.fix.engine.session.MessageListener;
 import com.omnibridge.fix.message.FixTags;
+import com.omnibridge.fix.message.FixTimestamp;
 import com.omnibridge.fix.message.IncomingFixMessage;
 import com.omnibridge.fix.message.RingBufferOutgoingMessage;
 import com.omnibridge.fix.tester.SessionTest;
@@ -11,7 +12,6 @@ import com.omnibridge.fix.tester.TestResult;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.time.Instant;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -79,7 +79,7 @@ public class LargeMessageTest implements SessionTest {
             msg.setField(FixTags.OrderQty, 100);
             msg.setField(FixTags.OrdType, FixTags.ORD_TYPE_LIMIT);
             msg.setField(FixTags.Price, "150.00");
-            msg.setField(FixTags.TransactTime, Instant.now().toString());
+            msg.setField(FixTags.TransactTime, FixTimestamp.now());
             msg.setField(FixTags.Text, text);
             context.commitMessage(msg);
 
