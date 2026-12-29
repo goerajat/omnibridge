@@ -31,10 +31,28 @@ environment in `infrastructure/terraform/environments/production`. It is not
 approval for anything else: never push, never change other infrastructure, and
 never start a run the user did not ask for.
 
+## Standard setup
+
+The latency baseline is measured on **m8azn.metal-12xl** trading hosts (AMD EPYC at up to
+5 GHz, no SMT, $4.96 per host-hour for each of the two) with **20,000 warmup orders and
+100,000 test orders at 1,000/s**, persistence on, one run. With no arguments that is what
+this skill runs: pass `-t m8azn.metal-12xl` to `terraform-deploy.sh` (apply and destroy) and
+`-w 20000 -n 100000 -r 1000` to the test, and compare with earlier
+`docs/latency-history.jsonl` lines of that instance type, those numbers and the same
+`options.transport`. The script's own defaults (10000 1000 100) and the `terraform.tfvars`
+instance type (c6in.2xlarge) are not the baseline; use them only when the user asks for a
+"lightweight" run or names them, and say in the report that such a run is not comparable
+with the baseline lines.
+
+Metal hosts take about seven minutes to boot, against two for c6in, and bill for the whole
+time: start the build while Terraform runs, and destroy as soon as the logs are read.
+
+## Arguments
+
 Arguments: `$ARGUMENTS`
 
-- Up to three numbers: warmup orders, test orders, rate (defaults 10000 1000 100).
-  Keep the defaults unless the user gives others, so runs stay comparable.
+- Up to three numbers: warmup orders, test orders, rate (defaults 20000 100000 1000, the
+  standard setup). Keep the defaults unless the user gives others, so runs stay comparable.
 - `--no-tune-simulator`, `--no-persistence`, `--skip-baseline`, `--nic-tuning`, `--sender`, `--no-pretouch`: passed through to
   the test script. One run, persistence on: by default the measured sessions
   write every message to their store without log tracing. Do not run the
@@ -59,9 +77,10 @@ Arguments: `$ARGUMENTS`
   as `options.transport`; lines without it were `kernel`. Compare an fstack line with a
   kernel line from the same stack and JDK. sockperf still measures the kernel path, so
   FIX − TCP is not engine time in such a run.
-- `--instance-type <type>`: trading hosts of that EC2 type instead of the
-  `terraform.tfvars` default (c6in.2xlarge since abf2185, c6in.xlarge from a303017, c5.xlarge before): passed to `terraform-deploy.sh -t` on
-  both the apply and the destroy. `summary.json` records the type; compare only
+- `--instance-type <type>`: trading hosts of that EC2 type instead of the standard
+  m8azn.metal-12xl (the `terraform.tfvars` default is still c6in.2xlarge since abf2185,
+  c6in.xlarge from a303017, c5.xlarge before, so this skill always passes a type): passed to
+  `terraform-deploy.sh -t` on both the apply and the destroy. `summary.json` records the type; compare only
   lines with the same `instance_type`.
 - `--keep`: skip the destroy step and say so in the report. Only when passed.
 
@@ -87,8 +106,8 @@ everything from the repository root.
 Read the version from `pom.xml` (`<version>` of the root project), then start
 both in the background:
 
-- `./scripts/deploy/terraform-deploy.sh --auto-approve -v <version> [-t <instance-type>]`
-  (init, plan, apply, writes `tf-outputs.json`; it also writes the caller's
+- `./scripts/deploy/terraform-deploy.sh --auto-approve -v <version> -t <instance-type>`
+  (`m8azn.metal-12xl` unless `--instance-type` was given; init, plan, apply, writes `tf-outputs.json`; it also writes the caller's
   public IP into `terraform.tfvars`).
 - `mvn install -DskipTests -q`
 
@@ -137,7 +156,8 @@ run to `docs/latency-history.jsonl`. On failure, read `fix-latency.log` and
 
 Also after any failure in steps 2 to 5, once the logs above have been read.
 
-1. `./scripts/deploy/terraform-deploy.sh --destroy-only --auto-approve -v <version> [-t <instance-type>]`
+1. `./scripts/deploy/terraform-deploy.sh --destroy-only --auto-approve -v <version> -t <instance-type>`
+   (the same type as the apply)
 2. Verify with `terraform -chdir=infrastructure/terraform/environments/production state list`:
    it must be empty. If anything is left, retry the destroy once, then report
    the leftover resources prominently (they cost money).
@@ -156,7 +176,7 @@ Report in this shape:
 
 ```
 AWS latency run — <commit> (<branch>[, dirty]) on <instance type>
-Options: warmup W, test N at R/s, simulator tuning on/off
+Options: warmup W, test N at R/s, simulator tuning on/off[, NOT the standard setup: <what differs>]
 
                  min    p50    p90    p99    max   (µs)
 TCP (sockperf)   ...

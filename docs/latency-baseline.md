@@ -4,6 +4,12 @@ The "before" numbers for Phase 1 engine work, measured with the Phase 0 tooling 
 `6a9204b`, `ba4af85`) on Windows loopback. Rerun the same commands after each Phase 1 change and
 compare like with like. AWS runs live in `docs/latency-history.jsonl`.
 
+**Standard AWS baseline setup (from 2026-12-28):** m8azn.metal-12xl trading hosts, 20,000
+warmup orders and 100,000 test orders at 1,000/s, persistence on, isolated cores. The
+reference numbers are the `98e1ae3` runs in the last section (F-Stack p50 27.5–27.7, p99 about
+31) and the `1cb61c8` kernel-path runs (p50 34.1 and 37.6). Runs on other instance types or
+loads are quick checks, not baseline lines.
+
 ## Setup
 
 | | |
@@ -1200,3 +1206,39 @@ redeployed through the pipeline. FIX round trip from the intended send:
   to the deployed build `a8f4dec`.
 - Logs: `logs/aws-latency/20261115-123634`, `-123945`, `-124250` (pool), `-125039`, `-125344`,
   `-125650` (one message).
+
+## Resend path, session gaps, duplicate logon refused (`65cdfed` against `426c3e6`), µs
+
+The changes are off the hot path except for one boolean written per outgoing message, one
+boolean tested in the journal listener and one null check per loop drain.
+
+**Local** (Windows loopback, JDK 25, 20k + 100k at 1,000/s, busy-spin, persistence on; the jar
+before the changes and the jar with them, alternately). RTT from the intended send:
+
+| Run | Jar | min | p50 | p90 | p99 | p99.9 | p99.99 | max |
+|-----|-----|----:|----:|----:|----:|------:|-------:|----:|
+| 1 | before | 23.8 | 34.4 | 44.9 | 70.7 | 108 | 274 | 2,398 |
+| 2 | after | 22.3 | 34.9 | 46.2 | 77.6 | 118 | 250 | 342 |
+| 3 | before | 25.6 | 36.0 | 64.0 | 121.9 | 234 | 1,309 | 4,297 |
+| 4 | after | 21.2 | 35.8 | 53.9 | 97.0 | 182 | 645 | 3,852 |
+
+**AWS** (one c6in.2xlarge stack, kernel path, persistence on, isolated; not the standard
+setup). FIX from the intended send, and sockperf TCP:
+
+| Run | Load | FIX min | p50 | p90 | p99 | p99.9 | max | TCP p50 / p99 |
+|-----|------|--------:|----:|----:|----:|------:|----:|--------------:|
+| 1 | 10k + 1,000 at 100/s | 59.4 | 72.7 | 91.9 | 141.1 | 470 | 538 | 47.3 / 66.2 |
+| 2 | 20k + 100k at 1,000/s | 42.4 | 51.5 | 56.3 | 74.4 | 238 | 20,972 | 48.9 / 65.7 |
+
+- **No regression either machine can show.** Locally the pairs differ by +0.5 and −0.2 µs at
+  p50, inside the spread of the old jar with itself (34.4 and 36.0). On AWS run 2 is inside the
+  range of the eleven earlier c6in.2xlarge kernel runs at this load (p50 45.8–54.7, p99
+  61.7–77.7), 3 to 6 µs above the three most recent (45.8, 45.8, 48.3); FIX − TCP is +2.6
+  against −2.8 to +5.5 on those stacks. A difference of a few µs is below what one run on a new
+  c6in stack resolves: the m8azn.metal-12xl runs repeat to 0.2 µs and are the check to make.
+- Run 2's max and p99.99 (12 ms) are the sender, not the round trip: send slip reached 20.8 ms
+  once (p99.9 51.6 µs), and RTT from the actual send peaked at 1.1 ms. The initiator's loop
+  thread was preempted about once a second on both runs (host check WARN, so
+  `--require-isolation` exited 1), as on earlier kernel runs on this instance type.
+- Run 2's history line is marked `dirty`: documentation was edited in the tree while it ran;
+  the deployed code was `65cdfed`.

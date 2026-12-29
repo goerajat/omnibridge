@@ -390,7 +390,8 @@ mvn install -DskipTests
 Measures the FIX round trip (initiator on the OUCH host → simulator on the FIX host) next to the raw TCP round trip from `sockperf pp --full-rtt` between the same hosts:
 
 ```bash
-./scripts/deploy/run-aws-latency-test.sh                       # warmup 10000, test 1000 at 100/s
+./scripts/deploy/run-aws-latency-test.sh                       # warmup 10000, test 1000 at 100/s (lightweight, not the baseline)
+./scripts/deploy/run-aws-latency-test.sh -w 20000 -n 100000 -r 1000   # the standard baseline load
 ./scripts/deploy/run-aws-latency-test.sh -w 20000 -n 100000 -r 1000
 ./scripts/deploy/run-aws-latency-test.sh --no-tune-simulator   # simulator as deployed
 ./scripts/deploy/run-aws-latency-test.sh --no-persistence      # measured sessions store nothing
@@ -421,7 +422,9 @@ Measures the FIX round trip (initiator on the OUCH host → simulator on the FIX
 - `--transport fstack`: both engines run FreeBSD TCP on DPDK (F-Stack in library mode, `network.transport = fstack`, module `network-dpdk`, the shim in `network-dpdk/src/main/c`) over the second ENIs. Needs `run-dpdk-floor.sh enis` then `run-dpdk-floor.sh fstack` (builds F-Stack's bundled DPDK and F-Stack, links the shim with DPDK static, writes `fstack.ini` with `pkt_tx_delay = 0` and `idle_loop_interval = 0`, binds the ENI) and the simulator tuning. The measured session connects to the simulator's second-ENI address; sockperf, the admin ports and Aeron stay on the kernel ENI. Recorded as `options.transport` (history lines without it were `kernel`). Measured 2026-10-26 on one c6in.2xlarge stack: FIX p50 40.0 µs against 45.8 on the kernel path, p99 46.7 against 62.1 (`docs/latency-baseline.md`).
 - How the F-Stack JVMs run (all in `run-aws-latency-test.sh`): as root (vfio no-IOMMU needs `CAP_SYS_RAWIO`; a systemd drop-in for the simulator, `sudo` for the initiator), with the shim in `LD_PRELOAD` (a JVM that dlopen'd its 17 KB of initial-exec TLS crashed) together with `libjsig`, the event-loop thread unpinned until `rte_eal_init` pins it (so EAL's control threads stay off the core), and the stack never stopped (`ob_stop` is a no-op: F-Stack's shutdown path double-frees), so the loop's `stop()` waits out its 5 s join and the process exit releases the NIC. The initiator then reports one involuntary context switch per second (nothing else runnable on the core; the closing kernel run on the same stack showed the same), which `--require-isolation` counts as a failure: read the numbers anyway.
 
-End to end (provision → build → deploy → test → report → destroy): run the `/aws-latency-test [warmup test rate] [--no-tune-simulator] [--keep]` skill in `.claude/skills/aws-latency-test/`. It is pre-approved for `terraform apply`/`destroy` and always destroys the stack after the run unless `--keep` is passed; it stops and asks if a stack already exists.
+**Standard latency baseline setup:** m8azn.metal-12xl trading hosts (`terraform-deploy.sh -t m8azn.metal-12xl`; AMD at up to 5 GHz, $4.96 per host-hour each), 20,000 warmup orders and 100,000 test orders at 1,000/s, persistence on. Compare a run only with `docs/latency-history.jsonl` lines of that instance type, load and `options.transport`. The `terraform.tfvars` default (c6in.2xlarge) and the script's default load are for ordinary deployments and quick checks.
+
+End to end (provision → build → deploy → test → report → destroy): run the `/aws-latency-test [warmup test rate] [--no-tune-simulator] [--keep]` skill in `.claude/skills/aws-latency-test/`; with no arguments it runs the standard setup. It is pre-approved for `terraform apply`/`destroy` and always destroys the stack after the run unless `--keep` is passed; it stops and asks if a stack already exists.
 
 ### SSH Access & Log Checking
 
