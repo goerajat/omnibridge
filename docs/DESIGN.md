@@ -688,6 +688,19 @@ described above.
   sent until the engine has written past that count; the engine logs it and should recover
   from the store first. Two threads poll the engine's replay subscription (catch-up, and
   `ReplayClient` during a recovery), which Aeron does not support concurrently.
+- **Engine and remote store must run the same catch-up protocol.** Position request and
+  response (message types 10 and 11) have no version negotiation: a new engine waits
+  unpublished, warning every 10 seconds, for a store that does not answer, and a new store
+  refuses a configured engine's entries until it has asked. Upgrade both together. The cost
+  of the hand-over flags on the write path (two writes and one read per journal write) has
+  not been measured on AWS.
+- **Session fixes are FIX only.** Reconnection, duplicate-logon refusal and the resend rework
+  have no counterpart in iLink 3, Optiq and Pillar, whose `sendHeartbeats()` also has no
+  caller.
+- **The exchange simulator ignores unsupported application message types.** The sample
+  acceptor answers them with a BusinessMessageReject.
+- **Three reference tests are lenient.** `OrderRejectTest`, `CancelRejectTest` and
+  `MaxMessageSizeTest` pass whatever the acceptor answers.
 
 **Documentation notes**
 

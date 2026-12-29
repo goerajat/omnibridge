@@ -1059,68 +1059,6 @@ public class FixEngine implements Component {
     // ==================== Inner Classes ====================
 
     /**
-     * Handler for accepted connections.
-     */
-    private class AcceptorHandler implements NetworkHandler {
-
-        private final SessionConfig templateConfig;
-        private FixSession session;
-
-        AcceptorHandler(SessionConfig templateConfig) {
-            this.templateConfig = templateConfig;
-        }
-
-        @Override
-        public int getNumBytesToRead(TcpChannel channel) {
-            if (session != null) {
-                return session.getNumBytesToRead(channel);
-            }
-            return NetworkHandler.DEFAULT_BYTES_TO_READ;
-        }
-
-        @Override
-        public void onConnected(TcpChannel channel) {
-            log.info("Accepted connection on port {}", templateConfig.getPort());
-
-            // Create or reuse session
-            String sessionId = templateConfig.getSessionId();
-            session = sessions.get(sessionId);
-
-            if (session == null) {
-                session = createSession(templateConfig);
-            }
-
-            session.setChannel(channel);
-            session.onConnected(channel);
-        }
-
-        @Override
-        public int onDataReceived(TcpChannel channel, DirectBuffer buffer, int offset, int length) {
-            if (session != null) {
-                return session.onDataReceived(channel, buffer, offset, length);
-            }
-            return length;
-        }
-
-        @Override
-        public void onDisconnected(TcpChannel channel, Throwable cause) {
-            if (session != null) {
-                session.onDisconnected(channel, cause);
-            }
-        }
-
-        @Override
-        public void onConnectFailed(String remoteAddress, Throwable cause) {
-            // Not applicable for acceptor
-        }
-
-        @Override
-        public void onAcceptFailed(Throwable cause) {
-            log.error("Accept failed on port {}", templateConfig.getPort(), cause);
-        }
-    }
-
-    /**
      * Multi-session acceptor handler that supports multiple FIX sessions on a single port.
      * Routes incoming connections to the correct session based on CompIDs in the Logon message.
      *

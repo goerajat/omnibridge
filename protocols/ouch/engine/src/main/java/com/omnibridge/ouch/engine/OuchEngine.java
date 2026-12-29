@@ -709,50 +709,6 @@ public class OuchEngine implements Component, ScheduleListener {
     // =====================================================
 
     /**
-     * Handler for accepted connections.
-     */
-    private class AcceptorHandler implements NetworkHandler {
-
-        private final OuchSession session;
-
-        AcceptorHandler(OuchSession session) {
-            this.session = session;
-        }
-
-        @Override
-        public int getNumBytesToRead(TcpChannel channel) {
-            return session.getNumBytesToRead(channel);
-        }
-
-        @Override
-        public void onConnected(TcpChannel channel) {
-            log.info("Accepted OUCH connection on port {}", session.getPort());
-            session.setChannel(channel);
-            session.onConnected(channel);
-        }
-
-        @Override
-        public int onDataReceived(TcpChannel channel, DirectBuffer buffer, int offset, int length) {
-            return session.onDataReceived(channel, buffer, offset, length);
-        }
-
-        @Override
-        public void onDisconnected(TcpChannel channel, Throwable cause) {
-            session.onDisconnected(channel, cause);
-        }
-
-        @Override
-        public void onConnectFailed(String remoteAddress, Throwable cause) {
-            // Not applicable for acceptor
-        }
-
-        @Override
-        public void onAcceptFailed(Throwable cause) {
-            log.error("Accept failed on port {}", session.getPort(), cause);
-        }
-    }
-
-    /**
      * Multi-session acceptor handler that supports multiple OUCH sessions on a single port.
      * Routes incoming connections to the correct session based on username in the SoupBinTCP login.
      */

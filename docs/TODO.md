@@ -29,12 +29,16 @@ that session: it produced documents only, plus one Javadoc edit and two CI step 
 
 ## 2. Environment
 
-- [ ] **Add JDK 25 to the cloud environment.** The session container had an older JDK, so
-      `mvn compile` failed with "release version 25 not supported" and nothing was built or
-      tested locally. Until this is fixed, every code change depends on CI for verification.
+- [ ] **Maven picks up JDK 17 on the development machine.** `mvn compile` fails with "release
+      version 25 not supported" unless `JAVA_HOME` points at a JDK 25 (Corretto 25 is
+      installed). Set it for the machine, or add a Maven toolchain, so a plain `mvn` works.
+- [ ] **The Windows Aeron replication script needs port 8080**, the remote store's admin port.
+      Another program on the development machine holds it, so
+      `run-aeron-replication-test.bat` fails validation there; give the script a port option
+      or a test conf with another port.
 - [ ] Confirm CI is green on the latest `master` commit before starting code changes. It
-      passed (build and integration tests) on `a166058`, the commit with the Javadoc and CI
-      label changes.
+      passed on `549d29f`; the run for `f3004c4` (Aeron catch-up by entry count) was still in
+      progress when this was written (2026-12-29).
 
 ## 3. Leads to confirm before building on them
 
@@ -87,6 +91,21 @@ From `docs/DESIGN.md` section 13.
 - [x] `ChronicleLogStore` looks entries up by sequence number (`SequenceIndex`); a resend and
       `getLatest` no longer read the queue from its start. `MemoryMappedLogStore` still does.
 - [ ] OUCH, SBE, admin and metrics modules have no unit tests.
+- [ ] A sequence gap drops the messages behind it, and a ResendRequest the peer never answers
+      is not repeated until the session reconnects.
+- [ ] Three QuickFIX/J reference tests are lenient: `OrderRejectTest`, `CancelRejectTest` and
+      `MaxMessageSizeTest` pass whatever the acceptor answers. Decide what each should assert.
+- [ ] The exchange simulator ignores application message types it does not support; the
+      sample acceptor answers them with a BusinessMessageReject.
+- [ ] Session fixes made for FIX (reconnection, duplicate logon) have no counterpart in
+      iLink 3, Optiq and Pillar.
+- [ ] Aeron catch-up by entry count: the engine and the remote store must be upgraded
+      together (message types 10 and 11); a new engine waits unpublished for a store that
+      does not answer. Its write-path cost (two flag writes and one read per journal write)
+      has no AWS latency measurement: run the standard m8azn.metal-12xl setup.
+- [ ] Aeron catch-up: a wiped engine journal with an intact store sends nothing until the
+      engine has written past the store's count, and two threads poll the engine's replay
+      subscription (catch-up, and `ReplayClient` during recovery).
 
 ## 6. Documentation follow-ups
 
