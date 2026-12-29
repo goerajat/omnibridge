@@ -970,6 +970,15 @@ public enum SessionState {
 }
 ```
 
+An initiator session that was asked to connect is kept connected by its engine. FIX is the
+reference: `FixEngine.connect` calls `FixSession.requestConnection()` and moves the session
+to `CONNECTING`; a scheduler tick asks every session `takeReconnectAttempt()`, which is true
+for a `DISCONNECTED` initiator that is still meant to be connected, has been down for
+`reconnect-interval` and has attempts left under `max-reconnect-attempts` (counted again from
+each logon). A disconnect or logout the application asked for clears the intent; a
+disconnect the session decides on itself (protocol error, heartbeat timeout, the
+counterparty's Logout) does not.
+
 ### 5.2 Session Class Structure
 
 ```java

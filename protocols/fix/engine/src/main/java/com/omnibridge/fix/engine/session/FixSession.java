@@ -90,6 +90,14 @@ public class FixSession implements NetworkHandler {
 
     private final AtomicInteger duplicateLogonsRefused = new AtomicInteger();
 
+    // Initiator reconnection. reconnectWanted: the session is meant to be connected (a connect
+    // was asked for and no disconnect or logout since), so the engine reconnects it when it
+    // drops. reconnectAttempts counts reconnects since the last logon or asked-for connect.
+    private volatile boolean reconnectWanted;
+    private volatile int reconnectAttempts;
+    private volatile long disconnectedAtMillis;
+    private volatile boolean reconnectLimitLogged;
+
     // Expected incoming number for which a ResendRequest has gone out; 0 for none. Read only
     // when a gap is seen; cleared wherever the expected number is set from outside the stream.
     private volatile int resendRequestedFrom;
@@ -490,6 +498,13 @@ public class FixSession implements NetworkHandler {
     private void setState(SessionState newState) {
         SessionState oldState = state.getAndSet(newState);
         if (oldState != newState) {
+            if (newState == SessionState.DISCONNECTED) {
+                // the reconnect interval runs from here
+                disconnectedAtMillis = clockProvider.currentTimeMillis();
+            } else if (newState == SessionState.LOGGED_ON) {
+                reconnectAttempts = 0;
+                reconnectLimitLogged = false;
+            }
             log.info("[{}] State change: {} -> {}", config.getSessionId(), oldState, newState);
             for (SessionStateListener listener : stateListeners) {
                 try {
@@ -735,7 +750,7 @@ public class FixSession implements NetworkHandler {
                     // Tell the counterparty why before the connection goes
                     sendLogout("MsgSeqNum too low, expecting " + expectedIncomingSeqNum.get()
                             + " but received " + seqNum);
-                    disconnect("Sequence number too low");
+                    closeConnection("Sequence number too low");
                     return;
                 }
                 // It's a resend, process normally
@@ -814,7 +829,7 @@ public class FixSession implements NetworkHandler {
                     config.getSessionId(), config.getTargetCompId(), senderCompId);
             sendReject(message.getSeqNum(), message.getMsgType(),
                       FixTags.SESSION_REJECT_REASON_COMP_ID_PROBLEM, "Invalid SenderCompID");
-            disconnect("Invalid SenderCompID");
+            closeConnection("Invalid SenderCompID");
             return false;
         }
 
@@ -824,7 +839,7 @@ public class FixSession implements NetworkHandler {
                     config.getSessionId(), config.getSenderCompId(), targetCompId);
             sendReject(message.getSeqNum(), message.getMsgType(),
                       FixTags.SESSION_REJECT_REASON_COMP_ID_PROBLEM, "Invalid TargetCompID");
-            disconnect("Invalid TargetCompID");
+            closeConnection("Invalid TargetCompID");
             return false;
         }
 
@@ -1156,7 +1171,7 @@ public class FixSession implements NetworkHandler {
             }
         }
 
-        disconnect(null);
+        closeConnection(null);
     }
 
     private void processIncomingHeartbeat(IncomingFixMessage message) {
@@ -1853,18 +1868,98 @@ public class FixSession implements NetworkHandler {
     }
 
     /**
-     * Initiate logout.
+     * Initiate logout. The session is then meant to be down: an initiator is not reconnected
+     * until a connect is asked for again.
      */
     public void logout(String reason) {
+        reconnectWanted = false;
         if (state.get().isLoggedOn()) {
             sendLogout(reason);
         }
     }
 
     /**
-     * Disconnect the session.
+     * Disconnect the session. The session is then meant to be down: an initiator is not
+     * reconnected until a connect is asked for again ({@code FixEngine.connect}).
      */
     public void disconnect(String reason) {
+        reconnectWanted = false;
+        closeConnection(reason);
+    }
+
+    // ==================== Initiator reconnection ====================
+
+    /**
+     * A connect was asked for (by the application or a schedule): from now on the engine
+     * reconnects this session when it drops, with a fresh attempt count.
+     */
+    public void requestConnection() {
+        reconnectWanted = true;
+        reconnectAttempts = 0;
+        reconnectLimitLogged = false;
+    }
+
+    /** No longer meant to be connected (schedule ended); a logon in progress is left alone. */
+    public void cancelReconnect() {
+        reconnectWanted = false;
+    }
+
+    /** Whether the engine reconnects this session when it drops. */
+    public boolean isReconnectWanted() {
+        return reconnectWanted;
+    }
+
+    /** Reconnects attempted since the last logon or asked-for connect. */
+    public int getReconnectAttempts() {
+        return reconnectAttempts;
+    }
+
+    /**
+     * Move a session that has no connection to CONNECTING, for the engine to open one.
+     *
+     * @return false if the session is connecting or connected already
+     */
+    public synchronized boolean beginConnect() {
+        SessionState current = state.get();
+        if (current != SessionState.CREATED && current != SessionState.DISCONNECTED) {
+            return false;
+        }
+        setState(SessionState.CONNECTING);
+        return true;
+    }
+
+    /**
+     * Called by the engine about once a second. True when this initiator is down, is meant to
+     * be connected, has waited reconnect-interval since it went down and has attempts left
+     * (max-reconnect-attempts: -1 unlimited, 0 never); the attempt is then counted.
+     */
+    public boolean takeReconnectAttempt() {
+        if (!reconnectWanted || !config.isInitiator() || state.get() != SessionState.DISCONNECTED) {
+            return false;
+        }
+        int max = config.getMaxReconnectAttempts();
+        if (max >= 0 && reconnectAttempts >= max) {
+            if (!reconnectLimitLogged) {
+                reconnectLimitLogged = true;
+                log.warn("[{}] Not reconnecting: {} reconnect attempts made (max-reconnect-attempts {})",
+                        config.getSessionId(), reconnectAttempts, max);
+            }
+            return false;
+        }
+        long waited = clockProvider.currentTimeMillis() - disconnectedAtMillis;
+        if (waited < config.getReconnectInterval() * 1000L) {
+            return false;
+        }
+        reconnectAttempts++;
+        return true;
+    }
+
+    /**
+     * Close the connection without changing whether the session is meant to be connected:
+     * used when the session itself gives up on a connection (protocol error, heartbeat
+     * timeout, the counterparty's Logout), after which an initiator reconnects.
+     */
+    private void closeConnection(String reason) {
         log.info("[{}] Disconnecting: {}", config.getSessionId(), reason);
 
         TcpChannel ch = channel;
@@ -1999,7 +2094,7 @@ public class FixSession implements NetworkHandler {
                 if (heartbeatTimeoutCounter != null) {
                     heartbeatTimeoutCounter.increment();
                 }
-                disconnect("TestRequest timeout");
+                closeConnection("TestRequest timeout");
             }
         }
     }

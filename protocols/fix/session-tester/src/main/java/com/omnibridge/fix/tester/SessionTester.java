@@ -92,6 +92,7 @@ public class SessionTester implements Callable<Integer> {
         registerTest(new LogonWhileConnectedTest());
         registerTest(new MessageLoggingTest());
         registerTest(new MaxReconnectAttemptsTest());
+        registerTest(new AutoReconnectTest());
         registerTest(new SessionStateListenerTest());
         registerTest(new LogoutAcknowledgmentTest());
         registerTest(new RejectNotificationTest());

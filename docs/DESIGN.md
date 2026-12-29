@@ -336,8 +336,15 @@ has closed that one). Application code registers a `MessageListener` and a
 message with `rejectMessage` (session-level Reject) or `businessReject` (BusinessMessageReject).
 
 **Engine.** `FixEngine` creates sessions from config, connects initiators and reconnects them,
-and starts acceptors. A one-thread scheduler checks heartbeats every second and, when no
-`SessionScheduler` component is present, session schedules and end-of-day events. Several
+and starts acceptors. A one-thread scheduler checks heartbeats and reconnects every second and,
+when no `SessionScheduler` component is present, session schedules and end-of-day events.
+`connect(sessionId)` marks an initiator as meant to be connected: from then on, when it drops
+(counterparty close or Logout, protocol error, heartbeat timeout) or a connect fails, the
+scheduler reconnects it no sooner than `reconnect-interval` seconds after it went down and at
+most `max-reconnect-attempts` times in a row (-1 unlimited, 0 never; the count starts again at
+each logon). `disconnect` and `logout` called by the application, the end of a schedule and
+engine stop take it down for good until `connect` is called again. The interval is measured on
+the one-second tick, so a reconnect comes up to a second late. Several
 acceptor sessions can share a port: `MultiSessionAcceptorHandler` holds a new connection as
 pending until its Logon arrives, then routes it to the session whose CompIDs match.
 

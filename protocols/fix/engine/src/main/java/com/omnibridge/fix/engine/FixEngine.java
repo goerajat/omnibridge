@@ -614,17 +614,30 @@ public class FixEngine implements Component {
     }
 
     /**
-     * Connect an initiator session.
+     * Connect an initiator session, and keep it connected: after this the engine reconnects
+     * the session when it drops or a connect fails, every {@code reconnect-interval} seconds
+     * and at most {@code max-reconnect-attempts} times in a row (-1 unlimited, 0 never; the
+     * count starts again at each logon), until it is disconnected or logged out on purpose.
+     * Does nothing if the session is connecting or connected already.
      */
     public void connect(String sessionId) {
         FixSession session = sessions.get(sessionId);
         if (session == null) {
             throw new IllegalArgumentException("Unknown session: " + sessionId);
         }
-
-        SessionConfig sessionConfig = session.getConfig();
-        if (!sessionConfig.isInitiator()) {
+        if (!session.getConfig().isInitiator()) {
             throw new IllegalArgumentException("Session is not an initiator: " + sessionId);
+        }
+        session.requestConnection();
+        openConnection(session);
+    }
+
+    private void openConnection(FixSession session) {
+        SessionConfig sessionConfig = session.getConfig();
+        String sessionId = sessionConfig.getSessionId();
+        if (!session.beginConnect()) {
+            log.debug("Session {} is {} already, not connecting", sessionId, session.getState());
+            return;
         }
 
         log.info("Connecting session: {} to {}:{}{}",
@@ -789,6 +802,9 @@ public class FixEngine implements Component {
 
             case SESSION_END -> {
                 log.info("[{}] Schedule event: SESSION_END", sessionId);
+                if (session != null) {
+                    session.cancelReconnect();
+                }
                 if (session != null && session.getState().isLoggedOn()) {
                     session.logout("Session schedule ended");
                 }
@@ -813,7 +829,27 @@ public class FixEngine implements Component {
         }
     }
 
+    /** Reconnect initiators that dropped and are due (see {@link #connect(String)}). */
+    private void checkReconnects() {
+        if (!running.get()) {
+            return;
+        }
+        for (FixSession session : sessions.values()) {
+            try {
+                if (session.takeReconnectAttempt()) {
+                    int max = session.getConfig().getMaxReconnectAttempts();
+                    log.info("Reconnecting session {}: attempt {}{}", session.getConfig().getSessionId(),
+                            session.getReconnectAttempts(), max >= 0 ? " of " + max : "");
+                    openConnection(session);
+                }
+            } catch (Exception e) {
+                log.error("Error reconnecting session {}", session.getConfig().getSessionId(), e);
+            }
+        }
+    }
+
     private void checkHeartbeats() {
+        checkReconnects();
         for (FixSession session : sessions.values()) {
             // Only check heartbeat for sessions that are logged on
             if (!session.getState().isLoggedOn()) {
@@ -872,12 +908,18 @@ public class FixEngine implements Component {
                 session = createSession(sessionConfig);
             }
 
+            // A session that dropped is brought back by checkReconnects, at its interval and
+            // within its attempt limit; this starts one that was never connected or was
+            // taken down on purpose
             if (sessionConfig.isInitiator() &&
-                session.getState() == SessionState.DISCONNECTED) {
+                session.getState() == SessionState.DISCONNECTED && !session.isReconnectWanted()) {
                 connect(sessionId);
             }
         } else {
             // Should be disconnected
+            if (session != null) {
+                session.cancelReconnect();
+            }
             if (session != null && session.getState().isLoggedOn()) {
                 session.logout("Session schedule ended");
             }

@@ -40,10 +40,9 @@ that session: it produced documents only, plus one Javadoc edit and two CI step 
 
 Each was found by reading the code and not by running it.
 
-- [ ] **FIX reconnect settings appear unused.** `reconnect-interval` and
-      `max-reconnect-attempts` are copied into the session config and no engine code reads
-      them. Run `MaxReconnectAttemptsTest` and `MultipleReconnectTest` and trace what actually
-      reconnects a dropped initiator.
+- [x] **FIX reconnect settings were unused.** Confirmed, and implemented on the engine's
+      one-second scheduler (`FixEngine.checkReconnects`, `FixEngineReconnectTest`,
+      `AutoReconnectTest`; `MaxReconnectAttemptsTest` now asserts the exact attempt count).
 - [ ] **iLink 3 and Optiq heartbeats are never driven.** `ILink3Engine.sendHeartbeats()` and
       `OptiqEngine.sendHeartbeats()` have no callers. Confirm by leaving a simulator session
       idle past its keep-alive interval.
@@ -69,7 +68,8 @@ plan tables in the design documents.
       maximum, per-stream persistence counts, latency A/B and JFR check.
 - [ ] **Timer service phase 2**: FIX heartbeat, TestRequest, logon and logout timeouts on the
       loop.
-- [ ] **Timer service phase 3**: connect timeout and reconnect with attempt limit.
+- [ ] **Timer service phase 3**: connect timeout; move reconnect (now on the one-second
+      scheduler, with the attempt limit) onto loop timers.
 - [ ] **Command and control phases 1–2**: command model, commands executed on the event loop,
       enforced admin state, graceful disable.
 - [ ] **Command and control phase 3**: new FIX commands and routes.
