@@ -1277,3 +1277,19 @@ Against the baseline on this host type:
   but 3 while it ran on 3 for all 99 samples; runs 2 and 3 agree to 0.16 µs.
 - Runs 2 to 4 are marked `dirty` because each run appends its line to
   `docs/latency-history.jsonl` before the next starts, as in the `a8f4dec` and `98e1ae3` series.
+
+## Journal lookup by sequence number (`SequenceIndex`, against `763324a`, local, Windows, JDK 25, 20k + 100k at 1,000/s, busy-spin, persistence on), µs
+
+Each journal write now also updates the stream's sequence index: a comparison and three field
+writes, and an array store every 256th entry. The jar before and the jar with it, alternately;
+RTT from the intended send:
+
+| Run | Jar | min | p50 | p90 | p99 | p99.9 | p99.99 | max |
+|-----|-----|----:|----:|----:|----:|------:|-------:|----:|
+| 1 | before | 23.9 | 35.4 | 48.6 | 77.1 | 125 | 248 | 515 |
+| 2 | index | 24.4 | 35.6 | 49.0 | 76.5 | 118 | 272 | 3,181 |
+| 3 | before | 23.7 | 36.2 | 50.1 | 76.9 | 116 | 253 | 2,580 |
+| 4 | index | 23.9 | 35.3 | 49.8 | 78.9 | 135 | 1,979 | 3,975 |
+
+- **No cost this machine can see:** p50 +0.2 and −0.9 µs in the two pairs, inside the old
+  jar's own spread (35.4 and 36.2); p99 within 2 µs. Not yet run on the standard AWS setup.
