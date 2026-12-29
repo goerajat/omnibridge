@@ -269,7 +269,16 @@ public class AeronLogStore implements LogStore, Component {
 
         while (catchUpRunning) {
             try {
-                int work = transport.getReplaySubscription().poll(replayHandler, 10);
+                // Not while a recovery is reading the same subscription (ReplayClient): a
+                // position response or nudge that arrives meanwhile is asked for again
+                int work = 0;
+                if (replayClient.pollLock().tryLock()) {
+                    try {
+                        work = transport.getReplaySubscription().poll(replayHandler, 10);
+                    } finally {
+                        replayClient.pollLock().unlock();
+                    }
+                }
 
                 List<SubscriberConnection> subscribers = transport.getSubscribers();
                 for (int i = 0; i < subscribers.size(); i++) {
@@ -448,7 +457,8 @@ public class AeronLogStore implements LogStore, Component {
     /**
      * Fragments on the replay subscription during the catch-up loop: the store's position
      * responses, and its CATCH_UP_REQUEST, which now only means "I restarted, ask me what I
-     * hold". REPLAY_ENTRY and REPLAY_COMPLETE belong to ReplayClient during a recovery.
+     * hold". REPLAY_ENTRY and REPLAY_COMPLETE belong to ReplayClient, which holds the poll
+     * lock for the length of a recovery, so this thread never sees them.
      */
     private void onCatchUpFragment(DirectBuffer buffer, int offset, int length,
                                    io.aeron.logbuffer.Header header) {

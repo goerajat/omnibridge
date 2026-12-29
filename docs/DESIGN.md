@@ -686,8 +686,10 @@ described above.
 - **Aeron catch-up assumes one journal per publisher id.** If an engine's local journal is
   wiped while the store keeps its copy, the store holds more than the engine and nothing is
   sent until the engine has written past that count; the engine logs it and should recover
-  from the store first. Two threads poll the engine's replay subscription (catch-up, and
-  `ReplayClient` during a recovery), which Aeron does not support concurrently.
+  from the store first. The catch-up thread and `ReplayClient` both read the engine's
+  replay subscription; `ReplayClient.pollLock()` keeps the catch-up thread off it for the
+  length of a recovery, so a position response that arrives meanwhile is dropped and asked
+  for again two seconds later.
 - **Engine and remote store must run the same catch-up protocol.** Position request and
   response (message types 10 and 11) have no version negotiation: a new engine waits
   unpublished, warning every 10 seconds, for a store that does not answer, and a new store

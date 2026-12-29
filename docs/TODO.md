@@ -104,8 +104,7 @@ From `docs/DESIGN.md` section 13.
       does not answer. Its write-path cost (two flag writes and one read per journal write)
       has no AWS latency measurement: run the standard m8azn.metal-12xl setup.
 - [ ] Aeron catch-up: a wiped engine journal with an intact store sends nothing until the
-      engine has written past the store's count, and two threads poll the engine's replay
-      subscription (catch-up, and `ReplayClient` during recovery).
+      engine has written past the store's count.
 
 ## 6. Documentation follow-ups
 

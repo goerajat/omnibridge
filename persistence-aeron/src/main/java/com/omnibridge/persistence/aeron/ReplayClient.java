@@ -29,6 +29,21 @@ public class ReplayClient {
     private final MutableDirectBuffer requestBuffer = new ExpandableDirectByteBuffer(256);
     private long nextCorrelationId = 1;
 
+    /**
+     * Held for the whole of a replay request. Aeron allows one thread at a time to poll a
+     * subscription, and the engine's catch-up thread polls this one too (for the store's
+     * position responses): it takes the lock with {@code tryLock} around each poll and so
+     * leaves the subscription alone while a replay is being read. Without it that thread
+     * could take, and drop, the replayed entries.
+     */
+    private final java.util.concurrent.locks.ReentrantLock pollLock =
+            new java.util.concurrent.locks.ReentrantLock();
+
+    /** The lock a thread must hold to poll the replay subscription. */
+    public java.util.concurrent.locks.ReentrantLock pollLock() {
+        return pollLock;
+    }
+
     public ReplayClient(AeronTransport transport, long timeoutMs) {
         this.transport = transport;
         this.timeoutMs = timeoutMs;
@@ -68,6 +83,19 @@ public class ReplayClient {
                               byte direction, int fromSeqNum, int toSeqNum,
                               long fromTimestamp, long toTimestamp, long maxEntries,
                               long publisherId) {
+        pollLock.lock();
+        try {
+            return requestReplayLocked(localStore, streamName, direction, fromSeqNum, toSeqNum,
+                    fromTimestamp, toTimestamp, maxEntries, publisherId);
+        } finally {
+            pollLock.unlock();
+        }
+    }
+
+    private long requestReplayLocked(LogStore localStore, String streamName,
+                                     byte direction, int fromSeqNum, int toSeqNum,
+                                     long fromTimestamp, long toTimestamp, long maxEntries,
+                                     long publisherId) {
         long correlationId = nextCorrelationId++;
 
         int length = ReplayRequestCodec.encode(requestBuffer, 0, correlationId, direction,
