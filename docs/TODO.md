@@ -93,8 +93,12 @@ From `docs/DESIGN.md` section 13.
 - [ ] OUCH, SBE, admin and metrics modules have no unit tests.
 - [ ] A sequence gap drops the messages behind it, and a ResendRequest the peer never answers
       is not repeated until the session reconnects.
-- [ ] Three QuickFIX/J reference tests are lenient: `OrderRejectTest`, `CancelRejectTest` and
-      `MaxMessageSizeTest` pass whatever the acceptor answers. Decide what each should assert.
+- [x] The three lenient QuickFIX/J reference tests now assert: `OrderRejectTest` a rejected
+      ExecutionReport for a zero-quantity order, `CancelRejectTest` an OrderCancelReject for a
+      cancel and a replace of an unknown order, `MaxMessageSizeTest` the acknowledgement of
+      the large order and of the one after it. The sample acceptor gained the two rejections.
+- [ ] The sample acceptor still cancels an order it has already filled; it only rejects a
+      cancel or replace of an order it never received.
 - [ ] The exchange simulator ignores application message types it does not support; the
       sample acceptor answers them with a BusinessMessageReject.
 - [ ] Session fixes made for FIX (reconnection, duplicate logon) have no counterpart in

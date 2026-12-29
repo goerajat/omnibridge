@@ -14,9 +14,9 @@ import java.time.Instant;
 /**
  * Tests order rejection handling.
  *
- * <p>Sends a NewOrderSingle with zero quantity to trigger a rejection from the acceptor,
- * then verifies the ExecutionReport contains ExecType=REJECTED or that the order is
- * handled gracefully.</p>
+ * <p>Sends a NewOrderSingle with zero quantity and requires the acceptor to answer with an
+ * ExecutionReport for that ClOrdID with ExecType=REJECTED and OrdStatus=REJECTED, to send no
+ * other report for it, and to go on accepting valid orders.</p>
  */
 public class OrderRejectTest implements ReferenceTest {
 
@@ -41,7 +41,7 @@ public class OrderRejectTest implements ReferenceTest {
             initiator.clearExecutionReports();
 
             // Send an order with zero quantity — should trigger rejection
-            String symbol = "INVALID";
+            String symbol = "MSFT";
             char side = Side.BUY;
             double quantity = 0;
 
@@ -50,28 +50,33 @@ public class OrderRejectTest implements ReferenceTest {
             context.assertNotNull(clOrdId, "ClOrdID should not be null");
             context.log("Order sent with ClOrdID: " + clOrdId);
 
-            // Wait for execution report
-            ExecutionReport execReport = context.waitForExecutionReport(initiator, 10000);
-            context.assertNotNull(execReport, "Should receive an execution report");
+            // The report for this order, not a late one from an earlier test
+            ExecutionReport execReport = context.waitForExecutionReport(initiator, clOrdId, 10000);
+            context.assertNotNull(execReport, "Should receive an execution report for " + clOrdId);
 
             char execType = execReport.getChar(ExecType.FIELD);
             char ordStatus = execReport.getChar(OrdStatus.FIELD);
+            String text = execReport.isSetField(Text.FIELD) ? execReport.getString(Text.FIELD) : "";
+            context.log("Received ExecutionReport: ExecType=" + execType + ", OrdStatus=" + ordStatus
+                    + ", Text=" + text);
 
-            context.log("Received ExecutionReport: ExecType=" + execType + ", OrdStatus=" + ordStatus);
+            context.assertEquals(ExecType.REJECTED, execType, "ExecType of a zero-quantity order");
+            context.assertEquals(OrdStatus.REJECTED, ordStatus, "OrdStatus of a zero-quantity order");
+            context.assertTrue(!text.isEmpty(), "A rejection should say why (Text)");
 
-            // The acceptor may reject (ExecType=8) or accept (ExecType=0) depending on validation
-            if (execType == ExecType.REJECTED) {
-                String text = execReport.isSetField(Text.FIELD) ? execReport.getString(Text.FIELD) : "";
-                return TestResult.builder(getName())
-                        .passed("Order correctly rejected: " + text)
-                        .startTime(startTime)
-                        .build();
-            }
+            ExecutionReport second = context.waitForExecutionReport(initiator, clOrdId, 1000);
+            context.assertTrue(second == null, "A rejected order should get no further report, got ExecType="
+                    + (second != null ? second.getChar(ExecType.FIELD) : ' '));
 
-            // If the acceptor accepted the order, that's still valid — not all acceptors validate qty
+            // The rejection is of the order, not of the session: a valid order is still accepted
+            String validClOrdId = initiator.sendNewOrderSingle("MSFT", side, 100, OrdType.LIMIT, 50.00);
+            ExecutionReport ack = context.waitForExecutionReport(initiator, validClOrdId, 10000);
+            context.assertNotNull(ack, "A valid order after the rejection should be acknowledged");
+            context.assertEquals(ExecType.NEW, ack.getChar(ExecType.FIELD),
+                    "ExecType of the valid order's first report");
+
             return TestResult.builder(getName())
-                    .passed("Order with zero qty was accepted (ExecType=" + execType +
-                            ") — acceptor does not validate quantity")
+                    .passed("Zero-quantity order rejected (" + text + "); next order accepted")
                     .startTime(startTime)
                     .build();
 

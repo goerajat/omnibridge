@@ -8,6 +8,9 @@ import com.omnibridge.fix.message.RingBufferOutgoingMessage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -29,6 +32,27 @@ public class AcceptorMessageListener implements MessageListener {
     private final AtomicLong cancelRequestsReceived = new AtomicLong(0);
     private final AtomicLong replaceRequestsReceived = new AtomicLong(0);
     private final AtomicLong executionReportsSent = new AtomicLong(0);
+
+    private static final int OrigClOrdID = 41;
+    private static final int CxlRejReason = 102;
+    private static final int CxlRejResponseTo = 434;
+    private static final int CXL_REJ_REASON_UNKNOWN_ORDER = 1;
+    private static final char CXL_REJ_RESPONSE_TO_CANCEL = '1';
+    private static final char CXL_REJ_RESPONSE_TO_REPLACE = '2';
+    private static final int MAX_KNOWN_ORDERS = 100_000;
+
+    /**
+     * The orders this acceptor has accepted, by session and ClOrdID, so that a cancel or a
+     * replace of an order it never saw is answered with an OrderCancelReject. The most recent
+     * {@value #MAX_KNOWN_ORDERS}; not kept in latency mode, where every cancel is accepted.
+     */
+    private final Map<String, Boolean> knownOrders = Collections.synchronizedMap(
+            new LinkedHashMap<>() {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                    return size() > MAX_KNOWN_ORDERS;
+                }
+            });
 
     /**
      * Create a message listener with default settings.
@@ -115,6 +139,16 @@ public class AcceptorMessageListener implements MessageListener {
 
         long orderId = orderIdCounter.getAndIncrement();
 
+        if (orderQty <= 0) {
+            sendExecutionReport(session, clOrdId, orderId, symbol, side,
+                    FixTags.EXEC_TYPE_REJECTED, FixTags.ORD_STATUS_REJECTED,
+                    orderQty, 0, 0, price, 0, "Order rejected: OrderQty must be positive");
+            return;
+        }
+        if (!latencyMode) {
+            rememberOrder(session, clOrdId);
+        }
+
         // Send acknowledgment (New)
         sendExecutionReport(session, clOrdId, orderId, symbol, side,
                 FixTags.EXEC_TYPE_NEW, FixTags.ORD_STATUS_NEW,
@@ -140,6 +174,10 @@ public class AcceptorMessageListener implements MessageListener {
         if (!latencyMode) {
             log.info("Cancel Request: ClOrdID={}, OrigClOrdID={}", clOrdId, origClOrdId);
         }
+        if (!latencyMode && !isKnownOrder(session, origClOrdId)) {
+            sendCancelReject(session, cancel, clOrdId, origClOrdId, CXL_REJ_RESPONSE_TO_CANCEL);
+            return;
+        }
 
         long orderId = orderIdCounter.getAndIncrement();
         sendExecutionReport(session, clOrdId, orderId, symbol, side,
@@ -160,11 +198,60 @@ public class AcceptorMessageListener implements MessageListener {
             log.info("Replace Request: ClOrdID={}, OrigClOrdID={}, NewQty={}, NewPrice={}",
                     clOrdId, origClOrdId, orderQty, price);
         }
+        if (!latencyMode) {
+            if (!isKnownOrder(session, origClOrdId)) {
+                sendCancelReject(session, replace, clOrdId, origClOrdId, CXL_REJ_RESPONSE_TO_REPLACE);
+                return;
+            }
+            // The replacement is the order from now on: a later cancel names its ClOrdID
+            rememberOrder(session, clOrdId);
+        }
 
         long orderId = orderIdCounter.getAndIncrement();
         sendExecutionReport(session, clOrdId, orderId, symbol, side,
                 FixTags.EXEC_TYPE_REPLACED, FixTags.ORD_STATUS_REPLACED,
                 orderQty, 0, orderQty, price, 0, "Order replaced");
+    }
+
+    private void rememberOrder(FixSession session, CharSequence clOrdId) {
+        knownOrders.put(orderKey(session, clOrdId), Boolean.TRUE);
+    }
+
+    private boolean isKnownOrder(FixSession session, CharSequence clOrdId) {
+        return clOrdId != null && knownOrders.containsKey(orderKey(session, clOrdId));
+    }
+
+    private static String orderKey(FixSession session, CharSequence clOrdId) {
+        return session.getConfig().getSessionId() + '|' + clOrdId;
+    }
+
+    /** OrderCancelReject (35=9) for a cancel or replace of an order this acceptor does not know. */
+    private void sendCancelReject(FixSession session, IncomingFixMessage request, String clOrdId,
+                                  String origClOrdId, char responseTo) {
+        if (clOrdId == null || origClOrdId == null) {
+            int missing = clOrdId == null ? FixTags.ClOrdID : OrigClOrdID;
+            session.rejectMessage(request, missing, FixTags.SESSION_REJECT_REASON_REQUIRED_TAG_MISSING,
+                    "Required tag missing: " + missing);
+            return;
+        }
+        try {
+            RingBufferOutgoingMessage reject = session.tryClaimMessage(FixTags.MsgTypes.OrderCancelReject);
+            if (reject == null) {
+                log.error("Ring buffer full - could not send cancel reject for {}", clOrdId);
+                return;
+            }
+            reject.setField(FixTags.OrderID, "NONE");
+            reject.setField(FixTags.ClOrdID, clOrdId);
+            reject.setField(OrigClOrdID, origClOrdId);
+            reject.setField(FixTags.OrdStatus, FixTags.ORD_STATUS_REJECTED);
+            reject.setField(CxlRejReason, CXL_REJ_REASON_UNKNOWN_ORDER);
+            reject.setField(CxlRejResponseTo, responseTo);
+            reject.setField(FixTags.Text, "Unknown order");
+            session.commitMessage(reject);
+            log.info("Sent OrderCancelReject: ClOrdID={}, OrigClOrdID={}", clOrdId, origClOrdId);
+        } catch (Exception e) {
+            log.error("Error sending cancel reject", e);
+        }
     }
 
     /** OrderID is ORD + orderId and ExecID is EXEC + a counter, written without a String. */

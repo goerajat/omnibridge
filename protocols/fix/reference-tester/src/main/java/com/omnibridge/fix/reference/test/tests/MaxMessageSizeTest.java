@@ -18,10 +18,10 @@ import java.time.LocalDateTime;
 /**
  * Tests handling of messages exceeding typical buffer sizes.
  *
- * <p>Validates: the engine correctly handles messages with large field values
- * by building a NewOrderSingle with a 3000-character Text (58) field and
- * sending it via QuickFIX/J. Verifies the acceptor processes or acknowledges
- * the large message.</p>
+ * <p>Sends a NewOrderSingle with a 3000-character Text (58) field and requires the acceptor
+ * to acknowledge that order (ExecType=NEW for its ClOrdID), and then to acknowledge an
+ * ordinary order sent after it, which shows the large message was read to its end and left
+ * the stream and the sequence numbers intact.</p>
  */
 public class MaxMessageSizeTest implements ReferenceTest {
 
@@ -83,40 +83,28 @@ public class MaxMessageSizeTest implements ReferenceTest {
 
             context.log("Large message sent with ClOrdID: " + clOrdId);
 
-            // Wait for execution report
-            ExecutionReport execReport = context.waitForExecutionReport(initiator, 15000);
+            ExecutionReport execReport = context.waitForExecutionReport(initiator, clOrdId, 15000);
+            context.assertNotNull(execReport, "Should receive an execution report for the large order");
+            char execType = execReport.getChar(ExecType.FIELD);
+            context.log("Received ExecutionReport: ExecType=" + execType +
+                    ", OrdStatus=" + execReport.getChar(OrdStatus.FIELD));
+            context.assertEquals(ExecType.NEW, execType, "ExecType of the large order's first report");
+            context.assertEquals(100.0, execReport.getDouble(OrderQty.FIELD),
+                    "OrderQty echoed from the large order (the field after which Text was sent)");
 
-            if (execReport != null) {
-                char execType = execReport.getChar(ExecType.FIELD);
-                char ordStatus = execReport.getChar(OrdStatus.FIELD);
-                String returnedClOrdId = execReport.getString(ClOrdID.FIELD);
+            // The bytes after the large message are read as the next message
+            String nextClOrdId = initiator.sendNewOrderSingle("TEST", Side.BUY, 200, OrdType.LIMIT, 150.00);
+            ExecutionReport next = context.waitForExecutionReport(initiator, nextClOrdId, 10000);
+            context.assertNotNull(next, "The order after the large message should be acknowledged");
+            context.assertEquals(ExecType.NEW, next.getChar(ExecType.FIELD),
+                    "ExecType of the following order's first report");
+            context.assertTrue(initiator.isLoggedOn(), "Session should still be logged on");
 
-                context.log("Received ExecutionReport: ExecType=" + execType +
-                        ", OrdStatus=" + ordStatus + ", ClOrdID=" + returnedClOrdId);
-
-                return TestResult.builder(getName())
-                        .passed(String.format("Large message (%d-char Text field) handled — " +
-                                        "ExecType=%c, OrdStatus=%c, ClOrdID=%s",
-                                LARGE_TEXT_SIZE, execType, ordStatus, returnedClOrdId))
-                        .startTime(startTime)
-                        .build();
-            } else {
-                // No execution report — but the message was sent without error,
-                // and the session is still connected
-                if (initiator.isLoggedOn()) {
-                    return TestResult.builder(getName())
-                            .passed(String.format("Large message (%d-char Text field) sent successfully — " +
-                                            "no execution report received but session remains logged on",
-                                    LARGE_TEXT_SIZE))
-                            .startTime(startTime)
-                            .build();
-                } else {
-                    return TestResult.builder(getName())
-                            .failed("Session lost after sending large message and no execution report received")
-                            .startTime(startTime)
-                            .build();
-                }
-            }
+            return TestResult.builder(getName())
+                    .passed(String.format("Large message (%d-char Text field) acknowledged, "
+                            + "and the order after it", LARGE_TEXT_SIZE))
+                    .startTime(startTime)
+                    .build();
 
         } catch (AssertionError e) {
             return TestResult.builder(getName())

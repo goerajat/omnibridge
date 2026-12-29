@@ -14,9 +14,11 @@ import java.time.Instant;
 /**
  * Tests OrderCancelReject handling.
  *
- * <p>Attempts to cancel a non-existent or already-filled order and verifies the acceptor
- * responds with an OrderCancelReject (msg type '9') or an ExecutionReport with CANCELED.
- * This exercises the cancel rejection path that other tests do not cover.</p>
+ * <p>Sends an OrderCancelRequest and an OrderCancelReplaceRequest for an order the acceptor
+ * never received and requires an OrderCancelReject (35=9) for each, naming the request's
+ * ClOrdID and OrigClOrdID, with CxlRejReason=1 (unknown order) and the matching
+ * CxlRejResponseTo, and no ExecutionReport. A cancel of an order the acceptor does hold is
+ * covered by OrderCancelTest.</p>
  */
 public class CancelRejectTest implements ReferenceTest {
 
@@ -29,7 +31,7 @@ public class CancelRejectTest implements ReferenceTest {
 
     @Override
     public String getDescription() {
-        return "Tests cancel rejection for non-existent or filled orders";
+        return "Tests OrderCancelReject for a cancel and a replace of an unknown order";
     }
 
     @Override
@@ -41,68 +43,25 @@ public class CancelRejectTest implements ReferenceTest {
             initiator.clearExecutionReports();
             initiator.clearCancelRejects();
 
-            // First, send and wait for an order to be fully filled
             String symbol = "TSLA";
             char side = Side.BUY;
+            String unknownOrder = "NEVER-SENT-" + System.nanoTime();
 
-            context.log("Sending order to be filled first...");
-            String origClOrdId = initiator.sendNewOrderSingle(symbol, side, 50, OrdType.LIMIT, 250.00);
-            context.assertNotNull(origClOrdId, "Original ClOrdID should not be null");
-
-            // Consume all execution reports until filled
-            boolean filled = false;
-            long deadline = System.currentTimeMillis() + 10000;
-            while (System.currentTimeMillis() < deadline) {
-                ExecutionReport report = initiator.pollExecutionReport(2000);
-                if (report == null) break;
-                char execType = report.getChar(ExecType.FIELD);
-                context.log("Order report: ExecType=" + execType);
-                if (execType == ExecType.TRADE) {
-                    filled = true;
-                    break;
-                }
-            }
-
-            // Now try to cancel the (already-filled) order
-            initiator.clearExecutionReports();
-            initiator.clearCancelRejects();
-
-            context.log("Sending cancel request for " + (filled ? "filled" : "acknowledged") + " order...");
-            String cancelClOrdId = initiator.sendOrderCancelRequest(origClOrdId, symbol, side);
+            context.log("Sending cancel request for unknown order " + unknownOrder);
+            String cancelClOrdId = initiator.sendOrderCancelRequest(unknownOrder, symbol, side);
             context.assertNotNull(cancelClOrdId, "Cancel ClOrdID should not be null");
+            checkReject(initiator, context, cancelClOrdId, unknownOrder,
+                    CxlRejResponseTo.ORDER_CANCEL_REQUEST);
 
-            // Wait for either a cancel reject or an execution report
-            quickfix.Message cancelReject = initiator.pollCancelReject(5000);
-            ExecutionReport cancelExec = initiator.pollExecutionReport(2000);
-
-            if (cancelReject != null) {
-                // Got an OrderCancelReject — this is the expected path for filled orders
-                String cxlClOrdId = cancelReject.getString(ClOrdID.FIELD);
-                String text = cancelReject.isSetField(Text.FIELD) ?
-                        cancelReject.getString(Text.FIELD) : "";
-                context.log("Received OrderCancelReject: ClOrdID=" + cxlClOrdId + ", Text=" + text);
-
-                return TestResult.builder(getName())
-                        .passed("OrderCancelReject received for " + (filled ? "filled" : "acknowledged") +
-                                " order: " + text)
-                        .startTime(startTime)
-                        .build();
-            }
-
-            if (cancelExec != null) {
-                char execType = cancelExec.getChar(ExecType.FIELD);
-                context.log("Received ExecutionReport instead: ExecType=" + execType);
-
-                return TestResult.builder(getName())
-                        .passed("Acceptor responded with ExecutionReport (ExecType=" + execType +
-                                ") instead of CancelReject — cancel always succeeds on this acceptor")
-                        .startTime(startTime)
-                        .build();
-            }
+            context.log("Sending cancel/replace request for unknown order " + unknownOrder);
+            String replaceClOrdId = initiator.sendOrderCancelReplaceRequest(unknownOrder, symbol, side,
+                    100, 250.00, OrdType.LIMIT);
+            context.assertNotNull(replaceClOrdId, "Replace ClOrdID should not be null");
+            checkReject(initiator, context, replaceClOrdId, unknownOrder,
+                    CxlRejResponseTo.ORDER_CANCEL_REPLACE_REQUEST);
 
             return TestResult.builder(getName())
-                    .passed("No cancel reject or execution report received — " +
-                            "acceptor silently accepted the cancel")
+                    .passed("OrderCancelReject (unknown order) received for a cancel and for a replace")
                     .startTime(startTime)
                     .build();
 
@@ -117,5 +76,22 @@ public class CancelRejectTest implements ReferenceTest {
                     .startTime(startTime)
                     .build();
         }
+    }
+
+    private void checkReject(ReferenceInitiator initiator, TestContext context, String requestClOrdId,
+                             String origClOrdId, char responseTo) throws Exception {
+        quickfix.Message reject = initiator.pollCancelReject(5000);
+        context.assertNotNull(reject, "Should receive an OrderCancelReject for " + requestClOrdId);
+        context.log("Received OrderCancelReject: " + reject.toString().replace('\u0001', '|'));
+
+        context.assertEquals(requestClOrdId, reject.getString(ClOrdID.FIELD), "ClOrdID of the reject");
+        context.assertEquals(origClOrdId, reject.getString(OrigClOrdID.FIELD), "OrigClOrdID of the reject");
+        context.assertEquals(responseTo, reject.getChar(CxlRejResponseTo.FIELD), "CxlRejResponseTo");
+        context.assertTrue(reject.isSetField(CxlRejReason.FIELD), "CxlRejReason should be set");
+        context.assertEquals(CxlRejReason.UNKNOWN_ORDER, reject.getInt(CxlRejReason.FIELD), "CxlRejReason");
+
+        ExecutionReport report = initiator.pollExecutionReport(requestClOrdId, 1000);
+        context.assertTrue(report == null, "A rejected request should get no ExecutionReport, got ExecType="
+                + (report != null ? report.getChar(ExecType.FIELD) : ' '));
     }
 }

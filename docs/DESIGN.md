@@ -701,8 +701,9 @@ described above.
   caller.
 - **The exchange simulator ignores unsupported application message types.** The sample
   acceptor answers them with a BusinessMessageReject.
-- **Three reference tests are lenient.** `OrderRejectTest`, `CancelRejectTest` and
-  `MaxMessageSizeTest` pass whatever the acceptor answers.
+- **The sample acceptor keeps little order state.** It rejects a non-positive OrderQty and a
+  cancel or replace of an order it never received (OrderCancelReject, unknown order), but it
+  still cancels an order it has already filled.
 
 **Documentation notes**
 
