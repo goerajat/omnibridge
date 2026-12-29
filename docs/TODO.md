@@ -29,9 +29,9 @@ that session: it produced documents only, plus one Javadoc edit and two CI step 
 
 ## 2. Environment
 
-- [ ] **Maven picks up JDK 17 on the development machine.** `mvn compile` fails with "release
-      version 25 not supported" unless `JAVA_HOME` points at a JDK 25 (Corretto 25 is
-      installed). Set it for the machine, or add a Maven toolchain, so a plain `mvn` works.
+- [x] **Maven picked up JDK 17 on the development machine** (a user-level `JAVA_HOME`
+      overrides the machine-level one, which is Corretto 25). `mavenrc_pre.cmd` and `.mavenrc`
+      in the user's home directory now set `JAVA_HOME` to Corretto 25 for Maven only.
 - [ ] **The Windows Aeron replication script needs port 8080**, the remote store's admin port.
       Another program on the development machine holds it, so
       `run-aeron-replication-test.bat` fails validation there; give the script a port option
