@@ -37,8 +37,7 @@ that session: it produced documents only, plus one Javadoc edit and two CI step 
       `run-aeron-replication-test.bat` fails validation there; give the script a port option
       or a test conf with another port.
 - [ ] Confirm CI is green on the latest `master` commit before starting code changes. It
-      passed on `549d29f`; the run for `f3004c4` (Aeron catch-up by entry count) was still in
-      progress when this was written (2026-12-29).
+      passed on every commit up to `7441ff8` (2026-12-29).
 
 ## 3. Leads to confirm before building on them
 
@@ -91,8 +90,10 @@ From `docs/DESIGN.md` section 13.
 - [x] `ChronicleLogStore` looks entries up by sequence number (`SequenceIndex`); a resend and
       `getLatest` no longer read the queue from its start. `MemoryMappedLogStore` still does.
 - [ ] OUCH, SBE, admin and metrics modules have no unit tests.
-- [ ] A sequence gap drops the messages behind it, and a ResendRequest the peer never answers
-      is not repeated until the session reconnects.
+- [x] Sequence gap handling (`FixSessionGapTest`): a ResendRequest the peer does not answer,
+      or answers only part of, is sent again after a heartbeat interval; a ResendRequest that
+      arrives behind a gap is answered and a Logout ends the session, the gap staying open.
+      Other messages behind a gap are still dropped and taken from the resend, by design.
 - [x] The three lenient QuickFIX/J reference tests now assert: `OrderRejectTest` a rejected
       ExecutionReport for a zero-quantity order, `CancelRejectTest` an OrderCancelReject for a
       cancel and a replace of an unknown order, `MaxMessageSizeTest` the acknowledgement of

@@ -98,9 +98,17 @@ public class FixSession implements NetworkHandler {
     private volatile long disconnectedAtMillis;
     private volatile boolean reconnectLimitLogged;
 
-    // Expected incoming number for which a ResendRequest has gone out; 0 for none. Read only
-    // when a gap is seen; cleared wherever the expected number is set from outside the stream.
+    // Expected incoming number for which a ResendRequest has gone out; 0 for none. Cleared
+    // wherever the expected number is set from outside the stream.
     private volatile int resendRequestedFrom;
+
+    // The gap in the incoming stream: open while the expected number has not passed the
+    // highest MsgSeqNum seen ahead of it. gapProgress* is the expected number when a
+    // ResendRequest last went out or the periodic check last saw it move, and when that was:
+    // a request that brings nothing for a heartbeat interval is sent again.
+    private volatile int gapHighSeqNum;
+    private volatile int gapProgressSeqNum;
+    private volatile long gapProgressAtMillis;
 
     // The one incoming message of this session. Messages are parsed, dispatched and reset on the
     // event loop thread, one at a time, so a single instance keeps its field index, position
@@ -654,7 +662,7 @@ public class FixSession implements NetworkHandler {
         SessionState oldState = state.get();
         setState(SessionState.DISCONNECTED);
         endResend(channel);
-        resendRequestedFrom = 0;
+        clearGap();
         heartbeatIntervalSeconds = config.getHeartbeatInterval();
 
         if (config.isResetOnDisconnect()) {
@@ -734,12 +742,25 @@ public class FixSession implements NetworkHandler {
                 // One request per gap: it asks for everything from the expected number on, so
                 // the messages that keep arriving ahead of it are covered by it and dropped here
                 int expected = expectedIncomingSeqNum.get();
+                if (seqNum > gapHighSeqNum) {
+                    gapHighSeqNum = seqNum;
+                }
+                boolean resendRequest = msgType.equals(FixTags.MSG_TYPE_RESEND_REQUEST);
+                if (resendRequest) {
+                    // The peer has a gap of its own. Its request is answered now, ahead of
+                    // ours: dropped, it would come back only as a gap fill and never be answered
+                    processIncomingResendRequest(message);
+                }
                 if (resendRequestedFrom != expected) {
                     if (sequenceGapCounter != null) {
                         sequenceGapCounter.increment();
                     }
-                    resendRequestedFrom = expected;
-                    sendResendRequest(expected, 0);
+                    requestResendFrom(expected);
+                }
+                if (msgType.equals(FixTags.MSG_TYPE_LOGOUT)) {
+                    // The peer is leaving and will not resend. The expected number stays where
+                    // it is, so the next logon asks for what is missing
+                    processIncomingLogout(message);
                 }
                 return;
             } else if (seqNum < expectedIncomingSeqNum.get()) {
@@ -1086,7 +1107,7 @@ public class FixSession implements NetworkHandler {
 
     private void processIncomingLogon(IncomingFixMessage message) {
         log.info("[{}] Logon received", config.getSessionId());
-        resendRequestedFrom = 0;
+        clearGap();
 
         int heartbeatInt = message.getInt(FixTags.HEARTBT_INT);
         boolean resetSeqNum = message.getBool(FixTags.RESET_SEQ_NUM_FLAG);
@@ -1734,6 +1755,39 @@ public class FixSession implements NetworkHandler {
         return testReqId;
     }
 
+    /** Asks for everything from the expected number on, and notes when, for {@link #checkResendRequest}. */
+    private void requestResendFrom(int expected) {
+        resendRequestedFrom = expected;
+        gapProgressSeqNum = expected;
+        gapProgressAtMillis = clockProvider.currentTimeMillis();
+        sendResendRequest(expected, 0);
+    }
+
+    private void clearGap() {
+        resendRequestedFrom = 0;
+        gapHighSeqNum = 0;
+        gapProgressSeqNum = 0;
+    }
+
+    /**
+     * Sends the ResendRequest again when the gap is still open and the expected number has not
+     * moved for a heartbeat interval: the peer did not answer, or stopped part of the way.
+     */
+    private void checkResendRequest(long now, long heartbeatMs) {
+        int expected = expectedIncomingSeqNum.get();
+        if (expected > gapHighSeqNum) {
+            return;
+        }
+        if (expected != gapProgressSeqNum) {
+            gapProgressSeqNum = expected;
+            gapProgressAtMillis = now;
+        } else if (now - gapProgressAtMillis > (heartbeatMs > 0 ? heartbeatMs : 30_000L)) {
+            log.warn("[{}] No answer to the ResendRequest from {}, sending it again",
+                    config.getSessionId(), expected);
+            requestResendFrom(expected);
+        }
+    }
+
     private void sendResendRequest(int beginSeqNo, int endSeqNo) {
         log.info("[{}] Sending ResendRequest: {} to {}", config.getSessionId(), beginSeqNo, endSeqNo);
 
@@ -1982,7 +2036,7 @@ public class FixSession implements NetworkHandler {
         log.info("[{}] Resetting sequence numbers", config.getSessionId());
         setNextOutgoingSeqNum(1);
         expectedIncomingSeqNum.set(1);
-        resendRequestedFrom = 0;
+        clearGap();
     }
 
     /**
@@ -2049,7 +2103,7 @@ public class FixSession implements NetworkHandler {
         log.info("[{}] Setting expected incoming sequence number: {} -> {}",
                 config.getSessionId(), expectedIncomingSeqNum.get(), seqNum);
         expectedIncomingSeqNum.set(seqNum);
-        resendRequestedFrom = 0;
+        clearGap();
     }
 
     /**
@@ -2078,6 +2132,8 @@ public class FixSession implements NetworkHandler {
 
         long now = clockProvider.currentTimeMillis();
         long heartbeatMs = heartbeatIntervalSeconds * 1000L;
+
+        checkResendRequest(now, heartbeatMs);
 
         // Send heartbeat if we haven't sent anything in a while
         if (now - lastSentTime > heartbeatMs) {
