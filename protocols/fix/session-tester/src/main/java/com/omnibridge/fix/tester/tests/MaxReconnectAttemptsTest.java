@@ -97,26 +97,45 @@ public class MaxReconnectAttemptsTest implements SessionTest {
                 // Initiate connection to the dead port
                 context.getEngine().connect(testConfig.getSessionId());
 
-                // Wait enough time for all reconnect attempts plus margin
-                // MAX_ATTEMPTS * reconnectInterval(1s) + connection timeout + margin
-                long waitTime = (MAX_ATTEMPTS + 2) * 2000L;
-                context.sleep(waitTime);
+                // The first connect and MAX_ATTEMPTS reconnects must all be made (a refused
+                // connect can take a couple of seconds to fail, plus the 1 s interval each)
+                int expectedAttempts = MAX_ATTEMPTS + 1;
+                long deadline = System.currentTimeMillis() + expectedAttempts * 6000L;
+                while (System.currentTimeMillis() < deadline
+                        && !(connectAttempts.get() >= expectedAttempts
+                             && testSession.getState() == SessionState.DISCONNECTED)) {
+                    context.sleep(100);
+                }
+                if (connectAttempts.get() < expectedAttempts) {
+                    return TestResult.failed(getName(),
+                            String.format("Only %d connect attempts in %d s: expected the first connect and %d reconnects",
+                                    connectAttempts.get(), expectedAttempts * 6, MAX_ATTEMPTS),
+                            System.currentTimeMillis() - startTime);
+                }
+
+                // ...and then no more
+                context.sleep(4000);
 
                 int attempts = connectAttempts.get();
                 SessionState finalState = testSession.getState();
 
                 log.info("After waiting: {} connect attempts, state={}", attempts, finalState);
 
-                if (attempts > MAX_ATTEMPTS + 1) {
+                if (attempts != expectedAttempts) {
                     return TestResult.failed(getName(),
-                            String.format("Too many reconnect attempts: %d (max configured: %d)",
-                                    attempts, MAX_ATTEMPTS),
+                            String.format("Reconnection did not stop: %d connect attempts (first connect + max %d reconnects = %d)",
+                                    attempts, MAX_ATTEMPTS, expectedAttempts),
+                            System.currentTimeMillis() - startTime);
+                }
+                if (finalState != SessionState.DISCONNECTED) {
+                    return TestResult.failed(getName(),
+                            "Session should be DISCONNECTED once its reconnect attempts are used up, was " + finalState,
                             System.currentTimeMillis() - startTime);
                 }
 
                 return TestResult.passed(getName(),
-                        String.format("Reconnection stopped after %d attempts (max=%d), final state=%s",
-                                attempts, MAX_ATTEMPTS, finalState),
+                        String.format("First connect and %d reconnects made, then none (final state=%s)",
+                                MAX_ATTEMPTS, finalState),
                         System.currentTimeMillis() - startTime);
 
             } finally {
