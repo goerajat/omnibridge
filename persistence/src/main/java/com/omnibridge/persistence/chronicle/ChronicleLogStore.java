@@ -63,6 +63,12 @@ public class ChronicleLogStore implements LogStore, Component {
     // A view of off-heap memory for the buffer write, re-pointed at each message (single writer)
     private final PointerBytesStore offHeap = BytesStore.nativePointer();
     private final LogEntry flyweightEntry = new LogEntry();
+
+    // Sequence index settings for streams opened from now on (tests lower them)
+    private final int seqIndexInterval;
+    private final int seqIndexMaxCheckpoints;
+    // Journal entries read by replay and getLatest since the store was opened
+    private final AtomicLong entriesRead = new AtomicLong();
     private ComponentProvider componentProvider;
     private volatile ComponentState componentState = ComponentState.UNINITIALIZED;
 
@@ -77,7 +83,14 @@ public class ChronicleLogStore implements LogStore, Component {
     }
 
     public ChronicleLogStore(File baseDir) {
+        this(baseDir, SequenceIndex.DEFAULT_INTERVAL, SequenceIndex.DEFAULT_MAX_CHECKPOINTS);
+    }
+
+    /** With the sequence index's checkpoint spacing and size limit given. */
+    ChronicleLogStore(File baseDir, int seqIndexInterval, int seqIndexMaxCheckpoints) {
         this.baseDir = baseDir;
+        this.seqIndexInterval = seqIndexInterval;
+        this.seqIndexMaxCheckpoints = seqIndexMaxCheckpoints;
         if (!baseDir.exists() && !baseDir.mkdirs()) {
             throw new IllegalStateException("Failed to create directory: " + baseDir);
         }
@@ -90,7 +103,7 @@ public class ChronicleLogStore implements LogStore, Component {
     }
 
     public ChronicleLogStore(PersistenceConfig config, ComponentProvider provider) {
-        this(new File(config.getBasePath()));
+        this(new File(config.getBasePath()), SequenceIndex.DEFAULT_INTERVAL, SequenceIndex.DEFAULT_MAX_CHECKPOINTS);
         this.componentProvider = provider;
         startPretoucher(config.getPretouchAhead(), config.getPretouchIntervalMs());
     }
@@ -203,8 +216,10 @@ public class ChronicleLogStore implements LogStore, Component {
             bytes.write(metadata);
             bytes.writeInt(rawMessage.length);
             bytes.write(rawMessage);
-            index = state.appender.lastIndexAppended();
         }
+        // read once the document is closed: the index of the entry just written
+        index = state.appender.lastIndexAppended();
+        state.written(entry.getDirection(), entry.getSequenceNumber(), index);
 
         state.entryCount.incrementAndGet();
         totalEntries.incrementAndGet();
@@ -239,8 +254,9 @@ public class ChronicleLogStore implements LogStore, Component {
                 offHeap.set(buffer.addressOffset() + offset, length);
                 bytes.write(offHeap, 0L, (long) length);
             }
-            index = state.appender.lastIndexAppended();
         }
+        index = state.appender.lastIndexAppended();
+        state.written(direction, sequenceNumber, index);
 
         state.entryCount.incrementAndGet();
         totalEntries.incrementAndGet();
@@ -263,10 +279,99 @@ public class ChronicleLogStore implements LogStore, Component {
         }
 
         for (StreamState state : statesToReplay) {
-            count += replayStream(state, direction, fromSeqNum, toSeqNum, 0, 0, callback);
+            long indexed = direction != null && (fromSeqNum > 0 || toSeqNum > 0)
+                    ? replayBySequence(state, direction, fromSeqNum, toSeqNum, callback)
+                    : -1;
+            count += indexed >= 0
+                    ? indexed
+                    : replayStream(state, direction, fromSeqNum, toSeqNum, 0, 0, callback);
         }
 
         return count;
+    }
+
+    /**
+     * Replay one direction's entries in a sequence range by seeking, with the stream's
+     * {@link SequenceIndex}, to where each numbering's part of the range starts and stopping
+     * where it ends. Gives exactly what a scan of the whole journal gives, in the same order.
+     *
+     * @return the number of entries handed to the callback, or -1 if the index cannot be
+     *         used (it overflowed, or the queue refused a seek), in which case nothing was
+     *         handed out and the caller scans
+     */
+    private long replayBySequence(StreamState state, LogEntry.Direction direction,
+                                  int fromSeqNum, int toSeqNum, LogCallback callback) {
+        state.catchUpIfReadOnly();
+        SequenceIndex index = state.sequenceIndex(direction);
+        if (index.isOverflowed()) {
+            return -1;
+        }
+        // runs first: the checkpoints of every run counted here are then visible
+        int runs = index.runs();
+        int checkpoints = index.checkpoints();
+        ExcerptTailer tailer = state.queue.createTailer();
+        long count = 0;
+
+        for (int run = 0; run < runs; run++) {
+            if (!index.runMayHold(run, runs, fromSeqNum, toSeqNum)) {
+                continue;
+            }
+            long endIndex = index.endIndex(run, runs);
+            if (!tailer.moveToIndex(index.startIndex(run, runs, checkpoints, fromSeqNum))) {
+                if (count == 0) {
+                    return -1;
+                }
+                throw new IllegalStateException("Journal of " + state.name + " cannot be read at an indexed position");
+            }
+            while (true) {
+                try (DocumentContext dc = tailer.readingDocument()) {
+                    if (!dc.isPresent() || dc.index() >= endIndex) {
+                        break;
+                    }
+                    entriesRead.incrementAndGet();
+                    Bytes<?> bytes = dc.wire().bytes();
+                    long timestamp = bytes.readLong();
+                    boolean inbound = bytes.readByte() == 0;
+                    int seqNum = bytes.readInt();
+                    if (inbound != (direction == LogEntry.Direction.INBOUND)) {
+                        continue;
+                    }
+                    if (toSeqNum > 0 && seqNum > toSeqNum) {
+                        break;   // numbers do not go down within a run
+                    }
+                    if (fromSeqNum > 0 && seqNum < fromSeqNum) {
+                        continue;
+                    }
+                    readBody(bytes, timestamp, direction, seqNum, state.name);
+                    count++;
+                    if (!callback.onEntry(flyweightEntry)) {
+                        return count;
+                    }
+                }
+            }
+        }
+        return count;
+    }
+
+    /** Read metadata and message after the fixed header into the flyweight entry. */
+    private void readBody(Bytes<?> bytes, long timestamp, LogEntry.Direction dir, int seqNum, String streamName) {
+        byte[] metadata = readBlock(bytes, bytes.readShort() & 0xFFFF);
+        byte[] rawMessage = readBlock(bytes, bytes.readInt());
+        flyweightEntry.reset(timestamp, dir, seqNum, streamName, metadata, rawMessage);
+    }
+
+    private static byte[] readBlock(Bytes<?> bytes, int length) {
+        if (length <= 0) {
+            return null;
+        }
+        byte[] block = new byte[length];
+        bytes.read(block, 0, length);
+        return block;
+    }
+
+    /** Journal entries read by replay and getLatest since the store was opened: what lookups have cost. */
+    long entriesRead() {
+        return entriesRead.get();
     }
 
     @Override
@@ -294,8 +399,6 @@ public class ChronicleLogStore implements LogStore, Component {
                               long fromTimestamp, long toTimestamp,
                               LogCallback callback) {
         long count = 0;
-        byte[] metadataBuf = new byte[256];
-        byte[] messageBuf = new byte[4096];
 
         ExcerptTailer tailer = state.queue.createTailer();
         tailer.toStart();
@@ -305,34 +408,13 @@ public class ChronicleLogStore implements LogStore, Component {
                 if (!dc.isPresent()) {
                     break;
                 }
+                entriesRead.incrementAndGet();
 
                 Bytes<?> bytes = dc.wire().bytes();
                 long timestamp = bytes.readLong();
                 byte dirByte = bytes.readByte();
                 LogEntry.Direction dir = dirByte == 0 ? LogEntry.Direction.INBOUND : LogEntry.Direction.OUTBOUND;
                 int seqNum = bytes.readInt();
-
-                int metadataLen = bytes.readShort() & 0xFFFF;
-                if (metadataLen > metadataBuf.length) {
-                    metadataBuf = new byte[metadataLen];
-                }
-                byte[] metadata = null;
-                if (metadataLen > 0) {
-                    bytes.read(metadataBuf, 0, metadataLen);
-                    metadata = new byte[metadataLen];
-                    System.arraycopy(metadataBuf, 0, metadata, 0, metadataLen);
-                }
-
-                int rawLen = bytes.readInt();
-                if (rawLen > messageBuf.length) {
-                    messageBuf = new byte[rawLen];
-                }
-                byte[] rawMessage = null;
-                if (rawLen > 0) {
-                    bytes.read(messageBuf, 0, rawLen);
-                    rawMessage = new byte[rawLen];
-                    System.arraycopy(messageBuf, 0, rawMessage, 0, rawLen);
-                }
 
                 // Apply filters
                 if (direction != null && dir != direction) continue;
@@ -341,7 +423,7 @@ public class ChronicleLogStore implements LogStore, Component {
                 if (fromTimestamp > 0 && timestamp < fromTimestamp) continue;
                 if (toTimestamp > 0 && timestamp > toTimestamp) continue;
 
-                flyweightEntry.reset(timestamp, dir, seqNum, state.name, metadata, rawMessage);
+                readBody(bytes, timestamp, dir, seqNum, state.name);
                 count++;
                 if (!callback.onEntry(flyweightEntry)) {
                     break;
@@ -359,18 +441,28 @@ public class ChronicleLogStore implements LogStore, Component {
         StreamState state = streams.get(streamName);
         if (state == null) return null;
 
-        LogEntry latest = null;
-        byte[] metadataBuf = new byte[256];
-        byte[] messageBuf = new byte[4096];
-
+        // Start at the last entry the index knows of in that direction (the later of the two
+        // for either direction) and read to the end: normally that one entry
+        state.catchUpIfReadOnly();
+        long start = direction != null
+                ? state.sequenceIndex(direction).lastIndex()
+                : Math.max(state.sequenceIndex(LogEntry.Direction.INBOUND).lastIndex(),
+                           state.sequenceIndex(LogEntry.Direction.OUTBOUND).lastIndex());
+        if (start < 0) {
+            return null;   // the index has seen every entry and none is of that direction
+        }
         ExcerptTailer tailer = state.queue.createTailer();
-        tailer.toStart();
+        if (!tailer.moveToIndex(start)) {
+            tailer.toStart();
+        }
 
+        LogEntry latest = null;
         while (true) {
             try (DocumentContext dc = tailer.readingDocument()) {
                 if (!dc.isPresent()) {
                     break;
                 }
+                entriesRead.incrementAndGet();
 
                 Bytes<?> bytes = dc.wire().bytes();
                 long timestamp = bytes.readLong();
@@ -378,29 +470,9 @@ public class ChronicleLogStore implements LogStore, Component {
                 LogEntry.Direction dir = dirByte == 0 ? LogEntry.Direction.INBOUND : LogEntry.Direction.OUTBOUND;
                 int seqNum = bytes.readInt();
 
-                int metadataLen = bytes.readShort() & 0xFFFF;
-                if (metadataLen > metadataBuf.length) {
-                    metadataBuf = new byte[metadataLen];
-                }
-                byte[] metadata = null;
-                if (metadataLen > 0) {
-                    bytes.read(metadataBuf, 0, metadataLen);
-                    metadata = new byte[metadataLen];
-                    System.arraycopy(metadataBuf, 0, metadata, 0, metadataLen);
-                }
-
-                int rawLen = bytes.readInt();
-                if (rawLen > messageBuf.length) {
-                    messageBuf = new byte[rawLen];
-                }
-                byte[] rawMessage = null;
-                if (rawLen > 0) {
-                    bytes.read(messageBuf, 0, rawLen);
-                    rawMessage = new byte[rawLen];
-                    System.arraycopy(messageBuf, 0, rawMessage, 0, rawLen);
-                }
-
                 if (direction == null || dir == direction) {
+                    byte[] metadata = readBlock(bytes, bytes.readShort() & 0xFFFF);
+                    byte[] rawMessage = readBlock(bytes, bytes.readInt());
                     latest = new LogEntry(timestamp, dir, seqNum, streamName, metadata, rawMessage);
                 }
             }
@@ -535,7 +607,7 @@ public class ChronicleLogStore implements LogStore, Component {
                     // (e.g., "CLIENT1_to_EXCH1" -> "CLIENT1->EXCH1")
                     String streamName = unsanitizeStreamName(dir.getName());
                     try {
-                        StreamState state = new StreamState(streamName, dir);
+                        StreamState state = new StreamState(streamName, dir, seqIndexInterval, seqIndexMaxCheckpoints);
                         streams.put(streamName, state);
                         totalEntries.addAndGet(state.entryCount.get());
                         log.debug("Loaded chronicle stream: {} ({} entries)", streamName, state.entryCount.get());
@@ -555,7 +627,7 @@ public class ChronicleLogStore implements LogStore, Component {
         return streams.computeIfAbsent(streamName, name -> {
             String sanitizedName = sanitizeFileName(name);
             File dir = new File(baseDir, sanitizedName);
-            return new StreamState(name, dir);
+            return new StreamState(name, dir, seqIndexInterval, seqIndexMaxCheckpoints);
         });
     }
 
@@ -572,7 +644,9 @@ public class ChronicleLogStore implements LogStore, Component {
     // ==================== StreamState ====================
 
     /**
-     * Per-stream state: Chronicle Queue + appender + entry count.
+     * Per-stream state: Chronicle Queue + appender + entry count, and a {@link SequenceIndex}
+     * per direction, built from the journal when the stream is opened and kept up by every
+     * write through this store.
      */
     static class StreamState {
         final String name;
@@ -584,22 +658,74 @@ public class ChronicleLogStore implements LogStore, Component {
         private int touchCycle = Integer.MIN_VALUE;
         private long touchedTo;
 
+        private final SequenceIndex inboundIndex;
+        private final SequenceIndex outboundIndex;
+        // Until this store writes to the stream, another process may be the writer: the index
+        // is then brought up to date from the journal before each use
+        private volatile boolean writtenHere;
+        private long indexedThrough = -1;
+
         StreamState(String name, File dir) {
+            this(name, dir, SequenceIndex.DEFAULT_INTERVAL, SequenceIndex.DEFAULT_MAX_CHECKPOINTS);
+        }
+
+        StreamState(String name, File dir, int indexInterval, int indexMaxCheckpoints) {
             this.name = name;
             this.queue = SingleChronicleQueueBuilder.binary(dir).build();
             this.appender = queue.createAppender();
-            this.entryCount = new AtomicLong(countEntries());
-        }
-
-        private long countEntries() {
-            long count = 0;
+            this.inboundIndex = new SequenceIndex(indexInterval, indexMaxCheckpoints);
+            this.outboundIndex = new SequenceIndex(indexInterval, indexMaxCheckpoints);
             ExcerptTailer tailer = queue.createTailer();
             tailer.toStart();
+            this.entryCount = new AtomicLong(indexFrom(tailer));
+        }
+
+        SequenceIndex sequenceIndex(LogEntry.Direction direction) {
+            return direction == LogEntry.Direction.INBOUND ? inboundIndex : outboundIndex;
+        }
+
+        /** The message path: one entry written through this store. */
+        void written(LogEntry.Direction direction, int seqNum, long queueIndex) {
+            if (!writtenHere) {
+                writtenHere = true;
+            }
+            (direction == LogEntry.Direction.INBOUND ? inboundIndex : outboundIndex).add(seqNum, queueIndex);
+        }
+
+        /** Index what another writer has appended since the last look (nothing once this store writes). */
+        synchronized void catchUpIfReadOnly() {
+            if (writtenHere) {
+                return;
+            }
+            ExcerptTailer tailer = queue.createTailer();
+            if (indexedThrough < 0) {
+                tailer.toStart();
+            } else if (!tailer.moveToIndex(indexedThrough)) {
+                return;
+            } else {
+                // step over the entry indexed last
+                try (DocumentContext dc = tailer.readingDocument()) {
+                    if (!dc.isPresent()) {
+                        return;
+                    }
+                }
+            }
+            entryCount.addAndGet(indexFrom(tailer));
+        }
+
+        /** Add every entry from the tailer's position to the end to the index; returns how many. */
+        private long indexFrom(ExcerptTailer tailer) {
+            long count = 0;
             while (true) {
                 try (DocumentContext dc = tailer.readingDocument()) {
                     if (!dc.isPresent()) {
                         break;
                     }
+                    Bytes<?> bytes = dc.wire().bytes();
+                    bytes.readSkip(8);   // timestamp
+                    boolean inbound = bytes.readByte() == 0;
+                    (inbound ? inboundIndex : outboundIndex).add(bytes.readInt(), dc.index());
+                    indexedThrough = dc.index();
                     count++;
                 }
             }

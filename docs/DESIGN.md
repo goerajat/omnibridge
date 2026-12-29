@@ -415,6 +415,19 @@ on the event loop. `ChronicleLogStore` runs a background thread that keeps
 `persistence.pretouch-ahead` bytes faulted in ahead of the write position
 (`pretouch-interval-ms` sets how often).
 
+**Lookup by sequence number.** `ChronicleLogStore` keeps a `SequenceIndex` per stream and
+direction, in memory: a checkpoint (sequence number, queue index) for every 256th entry and
+for the first entry after each point where the numbers go down, which is where a sequence
+reset started a new numbering. It is built in the pass over the journal the store already
+makes when it opens a stream, and updated by each write (a few field writes; an array store
+every 256th entry). A replay of one direction's sequence range seeks to the last checkpoint
+below the range in each numbering and stops at the first number past it, so a ResendRequest
+reads a few hundred entries however long the journal is, and `getLatest` (sequence recovery
+at start) reads one. A store that only reads a journal written by another process indexes
+what was appended since its last look before each lookup. If the numbers go down so often
+that the index would pass a million checkpoints, it stops and lookups read the whole stream
+as before.
+
 Per-session switches: `log-messages` turns journaling on or off; `trace-messages` (defaults to
 `log-messages`) additionally prints each message to the application log, which is far more
 expensive and is off in latency runs.
@@ -637,12 +650,10 @@ described above.
 - **OUCH has no SoupBinTCP login.** `OuchSession.sendLogin()` moves an initiator straight to
   `LOGGED_IN`, and an acceptor does the same on the first bytes it receives. The code comments
   mark this as a simplification.
-- **The journal has no lookup by sequence number.** `FixSession` asks the store for the
-  requested range only (twice: once to find entries from before the last sequence reset, once
-  to resend), but `ChronicleLogStore.replayStream` (and `getLatest`) still read the
-  queue from its start, on the event loop. A resend on a long session stalls the other
-  sessions on that loop while the store reads up to the range, once per ring-full of resent
-  messages.
+- **Only the Chronicle journal looks entries up by sequence number.** `MemoryMappedLogStore`
+  (the legacy `FixEngine(EngineConfig)` path) still reads a stream from its start for a
+  sequence range and for the latest entry, and so does `ChronicleLogStore` for a replay of
+  both directions at once, by time, or after its index overflowed.
 - **A gap drops the messages that follow it.** On a higher-than-expected sequence number the
   session sends one ResendRequest (from the expected number, to infinity) and discards that
   message and the ones behind it, relying on the peer to resend them. If the peer never

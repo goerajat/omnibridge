@@ -84,8 +84,8 @@ plan tables in the design documents.
 From `docs/DESIGN.md` section 13.
 
 - [ ] OUCH has no SoupBinTCP login or heartbeats; sessions jump straight to logged-in.
-- [ ] `ChronicleLogStore` reads the queue from its start for a sequence range and for
-      `getLatest`; the session now asks for the range only, so the store needs the lookup.
+- [x] `ChronicleLogStore` looks entries up by sequence number (`SequenceIndex`); a resend and
+      `getLatest` no longer read the queue from its start. `MemoryMappedLogStore` still does.
 - [ ] OUCH, SBE, admin and metrics modules have no unit tests.
 
 ## 6. Documentation follow-ups
