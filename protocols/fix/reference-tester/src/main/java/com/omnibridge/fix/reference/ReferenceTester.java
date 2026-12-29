@@ -420,6 +420,21 @@ public class ReferenceTester implements Callable<Integer> {
                 new Fix42LogonTest(),   // FIX 4.2 specific test
                 new Fix50LogonTest(),   // FIX 5.0 specific test
                 new MaxMessageSizeTest(),
+                // Session level, on the shared session
+                new TestRequestEchoTest(),
+                new RequiredTagMissingTest(),
+                new UnsupportedMsgTypeTest(),
+                // Session level, each on a session of its own (SenderCompID + "R")
+                new ResendFromEngineTest(),
+                new ResendAcrossAdminMessagesTest(),
+                new LargeResendTest(),
+                new EngineRequestsResendTest(),
+                new SequenceTooLowTest(),
+                new ReconnectWithoutResetTest(),
+                new SequenceResetTest(),
+                new IdleHeartbeatTest(),
+                new LogoutHandshakeTest(),
+                new UnknownCompIdLogonTest(),
                 new LogonLogoutTest()   // Run last as it logs out
         );
 

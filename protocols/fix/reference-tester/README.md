@@ -260,6 +260,23 @@ java -jar fix-reference-tester-1.0.0-SNAPSHOT-all.jar test [options]
 | `OrderModifyTest` | Tests submitting an order and modifying it via cancel/replace |
 | `MultipleOrdersTest` | Tests submitting multiple orders in sequence and receiving all execution reports |
 | `LogonLogoutTest` | Tests FIX session logon and logout sequence |
+| `TestRequestEchoTest` | Heartbeat answering a TestRequest carries the same TestReqID |
+| `RequiredTagMissingTest` | NewOrderSingle without ClOrdID is refused with a Reject or BusinessMessageReject naming it |
+| `UnsupportedMsgTypeTest` | A message type the acceptor does not handle is refused, not ignored |
+| `ResendFromEngineTest` | Acceptor answers a ResendRequest: every ExecutionReport again with PossDupFlag, in order |
+| `ResendAcrossAdminMessagesTest` | The same over a range with Heartbeats in it: gap fills in order between the resent reports |
+| `LargeResendTest` | Resend of the reports of 1000 orders without dropping any |
+| `EngineRequestsResendTest` | Acceptor sees a gap in incoming numbers: one ResendRequest, each order processed once |
+| `SequenceTooLowTest` | Acceptor ends the session on a MsgSeqNum lower than expected without PossDupFlag |
+| `ReconnectWithoutResetTest` | Reconnect without ResetSeqNumFlag: numbers continue, missed messages recovered at logon |
+| `SequenceResetTest` | SequenceReset without GapFillFlag sets the next expected number |
+| `IdleHeartbeatTest` | Heartbeats on an idle session at the HeartBtInt asked for at logon |
+| `LogoutHandshakeTest` | Logout is answered with Logout before the connection closes |
+| `UnknownCompIdLogonTest` | Logon from a SenderCompID with no session is not accepted |
+
+The tests from `ResendFromEngineTest` down change sequence numbers, disconnect or log out, so
+each logs on a session of its own: the SenderCompID given to `test` with `R` appended (`CLIENT`
+becomes `CLIENTR`). The acceptor under test needs that session configured.
 
 ### Examples
 

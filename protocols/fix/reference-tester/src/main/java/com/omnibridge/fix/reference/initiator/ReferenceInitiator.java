@@ -9,6 +9,8 @@ import quickfix.fix44.*;
 import java.io.InputStream;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -37,8 +39,102 @@ public class ReferenceInitiator implements Application {
     private final BlockingQueue<quickfix.Message> cancelRejects = new LinkedBlockingQueue<>();
     private Consumer<ExecutionReport> executionReportListener;
 
+    // Every message since the last clearCaptured(), for tests that look at the session level
+    private final List<quickfix.Message> adminReceived = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final List<quickfix.Message> adminSent = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final List<quickfix.Message> appReceived = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private final java.util.concurrent.atomic.AtomicBoolean resetOnNextLogon =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
     public ReferenceInitiator(InitiatorConfig config) {
         this.config = config;
+    }
+
+    public InitiatorConfig getConfig() {
+        return config;
+    }
+
+    /** Administrative messages received from the counterparty since the last clearCaptured(). */
+    public List<quickfix.Message> getAdminReceived() {
+        return adminReceived;
+    }
+
+    /** Administrative messages this side sent since the last clearCaptured(). */
+    public List<quickfix.Message> getAdminSent() {
+        return adminSent;
+    }
+
+    /** Application messages received since the last clearCaptured(), resent ones included. */
+    public List<quickfix.Message> getAppReceived() {
+        return appReceived;
+    }
+
+    public void clearCaptured() {
+        adminReceived.clear();
+        adminSent.clear();
+        appReceived.clear();
+    }
+
+    /** Captured messages of one MsgType. */
+    public static List<quickfix.Message> ofType(List<quickfix.Message> messages, String msgType) {
+        List<quickfix.Message> matching = new ArrayList<>();
+        for (quickfix.Message message : messages) {
+            try {
+                if (msgType.equals(message.getHeader().getString(MsgType.FIELD))) {
+                    matching.add(message);
+                }
+            } catch (FieldNotFound e) {
+                // not a message of any type
+            }
+        }
+        return matching;
+    }
+
+    /**
+     * Send ResetSeqNumFlag=Y on the next Logon only, so a session configured with
+     * ResetOnLogon=N can still start from 1 on both sides.
+     */
+    public void resetOnNextLogon() {
+        resetOnNextLogon.set(true);
+    }
+
+    private Session session() {
+        SessionID id = currentSession != null ? currentSession : configuredSessionId();
+        Session session = Session.lookupSession(id);
+        if (session == null) {
+            throw new IllegalStateException("No QuickFIX/J session " + id);
+        }
+        return session;
+    }
+
+    private SessionID configuredSessionId() {
+        return new SessionID(config.getBeginString(), config.getSenderCompId(), config.getTargetCompId());
+    }
+
+    /** The number QuickFIX/J will put on its next outgoing message. */
+    public void setNextSenderSeqNum(int seqNum) throws java.io.IOException {
+        session().setNextSenderMsgSeqNum(seqNum);
+    }
+
+    /** The number QuickFIX/J expects on the next incoming message. */
+    public void setNextTargetSeqNum(int seqNum) throws java.io.IOException {
+        session().setNextTargetMsgSeqNum(seqNum);
+    }
+
+    /** Send any message on the session. */
+    public boolean send(quickfix.Message message) {
+        return session().send(message);
+    }
+
+    /** Drop the connection without a Logout; QuickFIX/J reconnects after ReconnectInterval. */
+    public void dropConnection() throws java.io.IOException {
+        session().disconnect("reference test", false);
+    }
+
+    /** Logged on, also after a reconnect (waitForLogon covers only the first logon). */
+    public boolean isSessionLoggedOn() {
+        Session session = Session.lookupSession(configuredSessionId());
+        return session != null && session.isLoggedOn();
     }
 
     public void start() throws ConfigError {
@@ -161,6 +257,10 @@ public class ReferenceInitiator implements Application {
     public void toAdmin(quickfix.Message message, SessionID sessionId) {
         try {
             String msgType = message.getHeader().getString(MsgType.FIELD);
+            if (MsgType.LOGON.equals(msgType) && resetOnNextLogon.compareAndSet(true, false)) {
+                message.setBoolean(ResetSeqNumFlag.FIELD, true);
+            }
+            adminSent.add((quickfix.Message) message.clone());
             log.debug("Sending admin message: {} to {}", msgType, sessionId);
         } catch (FieldNotFound e) {
             log.warn("Could not get message type", e);
@@ -172,6 +272,7 @@ public class ReferenceInitiator implements Application {
             throws FieldNotFound, IncorrectDataFormat, IncorrectTagValue, RejectLogon {
         String msgType = message.getHeader().getString(MsgType.FIELD);
         log.debug("Received admin message: {} from {}", msgType, sessionId);
+        adminReceived.add((quickfix.Message) message.clone());
     }
 
     @Override
@@ -189,6 +290,7 @@ public class ReferenceInitiator implements Application {
             throws FieldNotFound, IncorrectDataFormat, IncorrectTagValue, UnsupportedMessageType {
         String msgType = message.getHeader().getString(MsgType.FIELD);
         log.info("Received app message: {} from {}", msgType, sessionId);
+        appReceived.add((quickfix.Message) message.clone());
 
         if (MsgType.EXECUTION_REPORT.equals(msgType)) {
             handleExecutionReport(message);
