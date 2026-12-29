@@ -7,6 +7,8 @@ import com.omnibridge.persistence.aeron.codec.AeronMessageHeader;
 import com.omnibridge.persistence.aeron.codec.CatchUpRequestCodec;
 import com.omnibridge.persistence.aeron.codec.LogEntryCodec;
 import com.omnibridge.persistence.aeron.codec.MessageTypes;
+import com.omnibridge.persistence.aeron.codec.PositionRequestCodec;
+import com.omnibridge.persistence.aeron.codec.PositionResponseCodec;
 import io.aeron.FragmentAssembler;
 import io.aeron.logbuffer.FragmentHandler;
 import org.agrona.DirectBuffer;
@@ -21,8 +23,11 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * LogStore implementation that writes to a local ChronicleLogStore (write-through cache)
@@ -31,7 +36,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * <h3>Write Path (Hot)</h3>
  * <ol>
  *   <li>Entry written to local ChronicleLogStore (synchronous, fast)</li>
- *   <li>Entry SBE-encoded and published via Aeron (fire-and-forget)</li>
+ *   <li>Entry SBE-encoded and published via Aeron to the subscribers that are live</li>
  *   <li>Returns immediately after local write</li>
  * </ol>
  *
@@ -39,10 +44,10 @@ import java.util.concurrent.ConcurrentHashMap;
  * All reads delegate to the local ChronicleLogStore for zero network latency.
  *
  * <h3>Catch-Up Sync</h3>
- * A background thread monitors subscriber connections. When a subscriber
- * transitions from disconnected to connected, all local Chronicle entries
- * are replayed to it. This handles the case where the engine starts before
- * the remote store, or the remote store restarts.
+ * A background thread keeps each subscriber holding the whole journal. A subscriber that
+ * may be behind (engine start, connection up, a failed publish, the store restarted) gets
+ * nothing published live; the thread asks it how many entries it holds per stream, sends the
+ * journal from there, and turns live publishing back on. See {@code catchUpLoop}.
  *
  * <h3>Recovery Path (Remote)</h3>
  * When engine restarts with empty/stale local cache, sends replay request to
@@ -67,14 +72,20 @@ public class AeronLogStore implements LogStore, Component {
     private Thread catchUpThread;
     private volatile boolean catchUpRunning;
 
-    // Timestamp of the last catch-up (either connection-based or CATCH_UP_REQUEST-based).
-    // Used to suppress duplicate catch-ups when both mechanisms fire within a short window.
-    private volatile long lastCatchUpTimeMs;
+    // Hand-over between the writing thread and the catch-up thread, without a lock on the
+    // write path. The writer raises `writing` around each append-and-publish and looks at
+    // the subscribers' live flags (and `writerPaused`) only after raising it; the catch-up
+    // thread changes a flag and then waits for `writing` to drop. Whichever of the two went
+    // second sees the other, so after that wait every write in progress has finished and
+    // every later one sees the new flag.
+    private final AtomicBoolean writing = new AtomicBoolean();
+    private volatile boolean writerPaused;
 
-    // Pending CATCH_UP_REQUEST from the remote store, deferred for processing
-    // after the subscriber connection has time to stabilize.
-    private volatile CatchUpRequestCodec.DecodedRequest pendingCatchUpRequest;
-    private volatile long pendingCatchUpRequestTimeMs;
+    // Position responses received and not yet used, by request id (catch-up thread only)
+    private final Map<Long, PositionResponseCodec.DecodedResponse> positionResponses = new HashMap<>();
+    private final MutableDirectBuffer syncBuffer = new ExpandableDirectByteBuffer(8192);
+    private long nextPositionRequestId = 1;
+    private long lastWaitingLogMs;
 
     public AeronLogStore(PersistenceConfig persistenceConfig, AeronLogStoreConfig aeronConfig) {
         this.localStore = new ChronicleLogStore(persistenceConfig);
@@ -88,34 +99,57 @@ public class AeronLogStore implements LogStore, Component {
 
     @Override
     public long write(LogEntry entry) {
-        // 1. Local write (fast, synchronous)
-        long position = localStore.write(entry);
+        beginWrite();
+        try {
+            // 1. Local write (fast, synchronous)
+            long position = localStore.write(entry);
 
-        // 2. Publish to remote subscribers (fire-and-forget)
-        if (transport.isRunning()) {
-            int length = LogEntryCodec.encode(encodeBuffer, 0, entry, publisherId);
-            transport.publishEntry(encodeBuffer, 0, length);
+            // 2. Publish to the subscribers that are live; one that is not gets the entry
+            //    from the journal when the catch-up thread brings it up to date
+            if (transport.isRunning()) {
+                int length = LogEntryCodec.encode(encodeBuffer, 0, entry, publisherId);
+                transport.publishEntry(encodeBuffer, 0, length);
+            }
+
+            return position;
+        } finally {
+            writing.lazySet(false);
         }
-
-        return position;
     }
 
     @Override
     public long write(long timestamp, LogEntry.Direction direction, int sequenceNumber, String streamName,
                       DirectBuffer buffer, int offset, int length) {
-        long position = localStore.write(timestamp, direction, sequenceNumber, streamName, buffer, offset, length);
+        beginWrite();
+        try {
+            long position = localStore.write(timestamp, direction, sequenceNumber, streamName, buffer, offset, length);
 
-        if (transport.isRunning()) {
-            byte[] streamBytes = streamNameBytes.get(streamName);
-            if (streamBytes == null) {
-                streamBytes = streamNameBytes.computeIfAbsent(streamName, s -> s.getBytes(StandardCharsets.UTF_8));
+            if (transport.isRunning()) {
+                byte[] streamBytes = streamNameBytes.get(streamName);
+                if (streamBytes == null) {
+                    streamBytes = streamNameBytes.computeIfAbsent(streamName, s -> s.getBytes(StandardCharsets.UTF_8));
+                }
+                int encoded = LogEntryCodec.encode(encodeBuffer, 0, timestamp, direction, sequenceNumber, streamBytes,
+                        buffer, offset, length, publisherId);
+                transport.publishEntry(encodeBuffer, 0, encoded);
             }
-            int encoded = LogEntryCodec.encode(encodeBuffer, 0, timestamp, direction, sequenceNumber, streamBytes,
-                    buffer, offset, length, publisherId);
-            transport.publishEntry(encodeBuffer, 0, encoded);
-        }
 
-        return position;
+            return position;
+        } finally {
+            writing.lazySet(false);
+        }
+    }
+
+    /** Start of a write: see the comment on {@link #writing}. Waits out a hand-over in progress. */
+    private void beginWrite() {
+        writing.set(true);
+        while (writerPaused) {
+            writing.set(false);
+            while (writerPaused) {
+                Thread.onSpinWait();
+            }
+            writing.set(true);
+        }
     }
 
     // ==================== Read Path (all delegate to local) ====================
@@ -206,27 +240,28 @@ public class AeronLogStore implements LogStore, Component {
 
     // ==================== Catch-Up Sync ====================
 
-    private static final long CATCH_UP_SUPPRESS_MS = 3_000;
-    private static final long CATCH_UP_REQUEST_DEFER_MS = 2_000;
+    private static final long POSITION_REQUEST_RETRY_MS = 2_000;
+    private static final long SYNC_OFFER_TIMEOUT_MS = 5_000;
+    private static final long HANDOVER_TIMEOUT_MS = 50;
+    private static final int HANDOVER_BELOW = 64;
 
     /**
-     * Background loop that monitors subscriber connections and polls the replay
-     * subscription for {@code CATCH_UP_REQUEST} messages from the remote store.
+     * Keeps every subscriber (remote store) holding the whole of this engine's journal.
      *
-     * <p>Two catch-up mechanisms cooperate:
+     * <p>A subscriber is either <em>live</em>, in which case the write path publishes each
+     * entry to it as it is written, or out of sync, in which case nothing is published to it
+     * and this thread brings it up to date:</p>
      * <ol>
-     *   <li><b>Connection-based</b>: when the engine detects a subscriber
-     *       transitioning from disconnected to connected, it replays all local
-     *       entries (full catch-up). If a pending {@code CATCH_UP_REQUEST}
-     *       exists, only missing entries are replayed (incremental catch-up).</li>
-     *   <li><b>Store-initiated</b>: the remote store sends a {@code CATCH_UP_REQUEST}
-     *       on startup listing the last sequence number it has for each stream.
-     *       The request is deferred for {@link #CATCH_UP_REQUEST_DEFER_MS} to
-     *       allow the subscriber connection to stabilize before replaying.</li>
+     *   <li>it sends a position request on the data stream, behind whatever was published
+     *       before;</li>
+     *   <li>the store answers with the number of entries it holds per stream;</li>
+     *   <li>this thread sends each stream's journal from that entry on, then stops the
+     *       writer for an instant, sends the last few entries and turns live on.</li>
      * </ol>
-     *
-     * <p>A timestamp-based guard ({@link #lastCatchUpTimeMs}) prevents the
-     * deferred handler from duplicating a connection-based catch-up.
+     * <p>A subscriber is out of sync when the engine starts, when its connection comes up,
+     * when a live publish fails (back pressure or no connection), and when the store says it
+     * has restarted (CATCH_UP_REQUEST). Positions are entry counts, so a restart of either
+     * side neither repeats nor skips entries, whatever the sequence numbers are.</p>
      */
     private void catchUpLoop() {
         log.info("Catch-up sync thread started");
@@ -234,43 +269,15 @@ public class AeronLogStore implements LogStore, Component {
 
         while (catchUpRunning) {
             try {
-                int work = 0;
+                int work = transport.getReplaySubscription().poll(replayHandler, 10);
 
-                // 1. Poll replay subscription for CATCH_UP_REQUEST (store → engine)
-                work += transport.getReplaySubscription().poll(replayHandler, 10);
-
-                // 2. Check subscriber connection transitions (engine → store)
                 List<SubscriberConnection> subscribers = transport.getSubscribers();
                 for (int i = 0; i < subscribers.size(); i++) {
-                    SubscriberConnection sub = subscribers.get(i);
-                    if (sub.checkAndClearCatchUpNeeded()) {
-                        CatchUpRequestCodec.DecodedRequest pending = pendingCatchUpRequest;
-                        pendingCatchUpRequest = null;
-                        if (pending != null && !pending.streams().isEmpty()) {
-                            syncIncrementalToSubscriber(sub, pending);
-                        } else {
-                            syncLocalToSubscriber(sub);
-                        }
-                        lastCatchUpTimeMs = System.currentTimeMillis();
-                    }
-                }
-
-                // 3. Deferred CATCH_UP_REQUEST processing (when connection transition didn't fire)
-                CatchUpRequestCodec.DecodedRequest pending = pendingCatchUpRequest;
-                if (pending != null &&
-                        System.currentTimeMillis() - pendingCatchUpRequestTimeMs > CATCH_UP_REQUEST_DEFER_MS) {
-                    pendingCatchUpRequest = null;
-                    if (System.currentTimeMillis() - lastCatchUpTimeMs > CATCH_UP_SUPPRESS_MS) {
-                        processStoreCatchUpRequest(pending, subscribers);
-                        lastCatchUpTimeMs = System.currentTimeMillis();
-                    } else {
-                        log.info("Skipping deferred CATCH_UP_REQUEST — recent catch-up handled {}ms ago",
-                                System.currentTimeMillis() - lastCatchUpTimeMs);
-                    }
+                    work += serviceSubscriber(subscribers.get(i));
                 }
 
                 if (work == 0) {
-                    Thread.sleep(100);
+                    Thread.sleep(20);
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
@@ -282,121 +289,185 @@ public class AeronLogStore implements LogStore, Component {
         log.info("Catch-up sync thread stopped");
     }
 
+    /** One step for one subscriber; returns 1 if it did something. */
+    private int serviceSubscriber(SubscriberConnection sub) {
+        boolean justConnected = sub.checkAndClearCatchUpNeeded();
+        boolean publishFailed = sub.takeResyncNeeded();
+        boolean connected = sub.isConnected();
+
+        if (justConnected || publishFailed || (sub.isLive() && !connected)) {
+            takeOutOfLive(sub);
+        }
+        if (sub.isLive() || !connected) {
+            return 0;
+        }
+
+        long requestId = sub.getPositionRequestId();
+        PositionResponseCodec.DecodedResponse response = requestId != 0 ? positionResponses.remove(requestId) : null;
+        if (response != null) {
+            positionResponses.clear();
+            sub.setPositionRequest(0, 0);
+            if (!syncFromPositions(sub, response.entryCounts())) {
+                log.warn("Catch-up to subscriber {} did not finish; asking for its positions again",
+                        sub.getConfig().getName());
+            }
+            return 1;
+        }
+
+        long now = System.currentTimeMillis();
+        if (requestId == 0 || now - sub.getPositionRequestSentMs() > POSITION_REQUEST_RETRY_MS) {
+            if (requestId != 0 && now - lastWaitingLogMs > 10_000) {
+                lastWaitingLogMs = now;
+                log.warn("Subscriber {} has not answered a position request; not publishing to it until it does",
+                        sub.getConfig().getName());
+            }
+            long id = nextPositionRequestId++;
+            int length = PositionRequestCodec.encode(syncBuffer, 0, publisherId, id);
+            if (sub.offerData(syncBuffer, 0, length) > 0) {
+                sub.setPositionRequest(id, now);
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    /** Stop live publishing to the subscriber and wait until no write that saw it live is still running. */
+    private void takeOutOfLive(SubscriberConnection sub) {
+        sub.setLive(false);
+        sub.takeResyncNeeded();
+        sub.setPositionRequest(0, 0);
+        awaitWriterIdle();
+    }
+
+    private void awaitWriterIdle() {
+        while (writing.get()) {
+            Thread.onSpinWait();
+        }
+    }
+
     /**
-     * Handle fragments on the replay subscription during the catch-up loop.
-     * Only processes CATCH_UP_REQUEST messages; other template IDs (REPLAY_ENTRY,
-     * REPLAY_COMPLETE) are handled by ReplayClient during active recovery.
+     * Send the subscriber every journal entry past what it holds and turn live on.
+     *
+     * @param storeCounts entries the store holds per stream
+     * @return false if the subscriber could not be brought up to date this time (it stays
+     *         out of sync and is asked for its positions again, which now include what was
+     *         sent)
+     */
+    private boolean syncFromPositions(SubscriberConnection sub, Map<String, Long> storeCounts) {
+        Map<String, LogReader> readers = new HashMap<>();
+        long sent = 0;
+        try {
+            // Bulk: until a pass over the journal finds little left to send
+            while (true) {
+                long pass = sendPending(sub, storeCounts, readers, System.currentTimeMillis() + SYNC_OFFER_TIMEOUT_MS);
+                if (pass < 0) {
+                    return false;
+                }
+                sent += pass;
+                if (pass < HANDOVER_BELOW) {
+                    break;
+                }
+            }
+
+            // Hand-over: with the writer stopped between two writes, what is in the journal
+            // is all there is. Send the remainder and go live; the next write is published.
+            writerPaused = true;
+            try {
+                awaitWriterIdle();
+                long last = sendPending(sub, storeCounts, readers, System.currentTimeMillis() + HANDOVER_TIMEOUT_MS);
+                if (last < 0) {
+                    return false;
+                }
+                sent += last;
+                sub.setLive(true);
+            } finally {
+                writerPaused = false;
+            }
+            log.info("Subscriber {} is up to date and live: {} entries sent (it held {})",
+                    sub.getConfig().getName(), sent, storeCounts);
+            return true;
+        } finally {
+            for (LogReader reader : readers.values()) {
+                reader.close();
+            }
+        }
+    }
+
+    /**
+     * Send what the journal holds beyond what has been sent, for every stream. A stream's
+     * reader is opened on first use and moved past the entries the store already holds.
+     *
+     * @return entries sent, or -1 if one could not be sent before the deadline
+     */
+    private long sendPending(SubscriberConnection sub, Map<String, Long> storeCounts,
+                             Map<String, LogReader> readers, long deadlineMs) {
+        long sent = 0;
+        for (String streamName : localStore.getStreamNames()) {
+            LogReader reader = readers.get(streamName);
+            if (reader == null) {
+                reader = localStore.createReader(streamName, LogReader.START);
+                readers.put(streamName, reader);
+                long held = storeCounts.getOrDefault(streamName, 0L);
+                long skipped = 0;
+                while (skipped < held && reader.poll(0) != null) {
+                    skipped++;
+                }
+                if (skipped < held) {
+                    log.warn("Subscriber {} holds {} entries of {} but the local journal has {}: nothing to send for it",
+                            sub.getConfig().getName(), held, streamName, skipped);
+                }
+            }
+            LogEntry entry;
+            while ((entry = reader.poll(0)) != null) {
+                int length = LogEntryCodec.encode(syncBuffer, 0, entry, publisherId);
+                if (!offerUntil(sub, length, deadlineMs)) {
+                    return -1;
+                }
+                sent++;
+            }
+        }
+        return sent;
+    }
+
+    /** Offer what is in the sync buffer, retrying on back pressure until the deadline. */
+    private boolean offerUntil(SubscriberConnection sub, int length, long deadlineMs) {
+        while (true) {
+            long result = sub.offerData(syncBuffer, 0, length);
+            if (result > 0) {
+                return true;
+            }
+            if (result == io.aeron.Publication.NOT_CONNECTED || result == io.aeron.Publication.CLOSED
+                    || result == io.aeron.Publication.MAX_POSITION_EXCEEDED
+                    || System.currentTimeMillis() > deadlineMs || !catchUpRunning) {
+                return false;
+            }
+            Thread.onSpinWait();
+        }
+    }
+
+    /**
+     * Fragments on the replay subscription during the catch-up loop: the store's position
+     * responses, and its CATCH_UP_REQUEST, which now only means "I restarted, ask me what I
+     * hold". REPLAY_ENTRY and REPLAY_COMPLETE belong to ReplayClient during a recovery.
      */
     private void onCatchUpFragment(DirectBuffer buffer, int offset, int length,
                                    io.aeron.logbuffer.Header header) {
         int templateId = AeronMessageHeader.readTemplateId(buffer, offset);
-        if (templateId == MessageTypes.CATCH_UP_REQUEST) {
-            CatchUpRequestCodec.DecodedRequest request = CatchUpRequestCodec.decode(buffer, offset);
-            long requestPublisherId = request.publisherId();
-
+        if (templateId == MessageTypes.POSITION_RESPONSE) {
+            PositionResponseCodec.DecodedResponse response = PositionResponseCodec.decode(buffer, offset);
+            if (response.publisherId() == publisherId) {
+                positionResponses.put(response.requestId(), response);
+            }
+        } else if (templateId == MessageTypes.CATCH_UP_REQUEST) {
+            long requestPublisherId = CatchUpRequestCodec.decodePublisherId(buffer, offset);
             if (requestPublisherId != 0 && requestPublisherId != publisherId) {
-                log.debug("Ignoring CATCH_UP_REQUEST for publisherId={} (this={})",
-                        requestPublisherId, publisherId);
                 return;
             }
-
-            log.info("Received CATCH_UP_REQUEST: publisherId={}, streams={}, lastTimestamp={}",
-                    requestPublisherId, request.streams().size(), request.lastTimestamp());
-
-            pendingCatchUpRequest = request;
-            pendingCatchUpRequestTimeMs = System.currentTimeMillis();
+            log.info("Store asked for a catch-up (it restarted): asking for its positions");
+            for (SubscriberConnection sub : transport.getSubscribers()) {
+                sub.markOutOfSync();
+            }
         }
-        // Ignore other template IDs — they're for ReplayClient
-    }
-
-    /**
-     * Process a deferred CATCH_UP_REQUEST by replaying missing entries to the
-     * first available subscriber. Used when the connection transition didn't fire
-     * (e.g., quick store restart within Aeron's connection timeout).
-     */
-    private void processStoreCatchUpRequest(CatchUpRequestCodec.DecodedRequest request,
-                                             List<SubscriberConnection> subscribers) {
-        if (subscribers.isEmpty()) {
-            log.warn("No subscribers configured, cannot process CATCH_UP_REQUEST");
-            return;
-        }
-        SubscriberConnection subscriber = subscribers.get(0);
-
-        if (!request.streams().isEmpty()) {
-            syncIncrementalToSubscriber(subscriber, request);
-        } else {
-            syncLocalToSubscriber(subscriber);
-        }
-    }
-
-    /**
-     * Replay only entries that the store is missing, based on the stream positions
-     * reported in a CATCH_UP_REQUEST.
-     */
-    private void syncIncrementalToSubscriber(SubscriberConnection subscriber,
-                                              CatchUpRequestCodec.DecodedRequest request) {
-        java.util.Map<String, Integer> storePositions = new java.util.HashMap<>();
-        for (CatchUpRequestCodec.StreamPosition sp : request.streams()) {
-            storePositions.put(sp.streamName(), sp.lastSeqNum());
-        }
-
-        MutableDirectBuffer syncBuffer = new ExpandableDirectByteBuffer(8192);
-        long[] count = {0};
-
-        log.info("Starting incremental catch-up to subscriber {} — {} stream positions reported",
-                subscriber.getConfig().getName(), storePositions.size());
-
-        for (String streamName : localStore.getStreamNames()) {
-            int storeLastSeq = storePositions.getOrDefault(streamName, 0);
-            localStore.replay(streamName, null, storeLastSeq + 1, 0, entry -> {
-                int length = LogEntryCodec.encode(syncBuffer, 0, entry, publisherId);
-                long result = subscriber.offerData(syncBuffer, 0, length);
-                if (result < 0) {
-                    try { Thread.sleep(1); } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return false;
-                    }
-                    subscriber.offerData(syncBuffer, 0, length);
-                }
-                count[0]++;
-                return true;
-            });
-        }
-
-        log.info("Incremental catch-up to subscriber {} complete — {} entries replayed",
-                subscriber.getConfig().getName(), count[0]);
-    }
-
-    /**
-     * Replay all local Chronicle entries to a single subscriber that just connected.
-     * Uses a dedicated encode buffer to avoid contention with the write path.
-     */
-    private void syncLocalToSubscriber(SubscriberConnection subscriber) {
-        MutableDirectBuffer syncBuffer = new ExpandableDirectByteBuffer(8192);
-        long[] count = {0};
-
-        log.info("Starting catch-up sync to subscriber {} — replaying all local entries",
-                subscriber.getConfig().getName());
-
-        for (String streamName : localStore.getStreamNames()) {
-            localStore.replay(streamName, null, 0, 0, entry -> {
-                int length = LogEntryCodec.encode(syncBuffer, 0, entry, publisherId);
-                long result = subscriber.offerData(syncBuffer, 0, length);
-                if (result < 0) {
-                    // Back-pressure or disconnect during sync — pause briefly and retry once
-                    try { Thread.sleep(1); } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return false;
-                    }
-                    subscriber.offerData(syncBuffer, 0, length);
-                }
-                count[0]++;
-                return true;
-            });
-        }
-
-        log.info("Catch-up sync to subscriber {} complete — {} entries replayed",
-                subscriber.getConfig().getName(), count[0]);
     }
 
     private void startCatchUpThread() {

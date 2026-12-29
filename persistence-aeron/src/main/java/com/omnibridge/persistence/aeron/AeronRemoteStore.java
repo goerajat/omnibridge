@@ -48,6 +48,14 @@ public class AeronRemoteStore implements Component, Runnable {
     private Subscription dataSubscription;
     private Subscription controlSubscription;
     private final List<Publication> replayPublications = new ArrayList<>();
+    // Per engine (same order as the config): the position request to answer, 0 for none.
+    // Polling thread only.
+    private long[] pendingPositionRequestIds = new long[0];
+    // Per engine: when it was last told to ask for positions, and whether it needs telling
+    private long[] lastNudgeMs = new long[0];
+    private boolean[] nudgeNeeded = new boolean[0];
+    private long entriesRefused;
+    private final MutableDirectBuffer positionBuffer = new ExpandableDirectByteBuffer(1024);
 
     private IdleStrategy idleStrategy;
     private Thread pollingThread;
@@ -78,6 +86,8 @@ public class AeronRemoteStore implements Component, Runnable {
             int totalWork = 0;
             totalWork += dataSubscription.poll(dataHandler, fragmentLimit);
             totalWork += controlSubscription.poll(controlHandler, fragmentLimit);
+            totalWork += answerPositionRequests();
+            totalWork += sendNudges();
             idleStrategy.idle(totalWork);
         }
 
@@ -92,6 +102,21 @@ public class AeronRemoteStore implements Component, Runnable {
             LogEntryCodec.DecodedEntry decoded = LogEntryCodec.decodeWithPublisherId(buffer, offset);
             LogEntry entry = decoded.entry();
             long publisherId = decoded.publisherId();
+
+            // A configured engine's entries are taken only once it has asked for positions in
+            // this run of the store. Until then they come from an engine that has not noticed
+            // the store restarted: entries it sent in between are missing, so taking these
+            // would leave a hole in front of them. The engine is told to ask, and then sends
+            // everything past what the store holds, these included.
+            PublisherState state = publishers.get(publisherId);
+            if (state == null) {
+                state = publishers.computeIfAbsent(publisherId, PublisherState::new);
+                state.synced = engineIndex(publisherId) < 0;   // not an engine that can be asked: as before
+            }
+            if (!state.synced) {
+                refuse(publisherId);
+                return;
+            }
 
             // Prefix stream name with publisher ID for isolation
             String prefixedStream = "pub~" + publisherId + "~" + entry.getStreamName();
@@ -108,11 +133,112 @@ public class AeronRemoteStore implements Component, Runnable {
             entriesReceived++;
 
             // Update per-publisher tracking
-            publishers.computeIfAbsent(publisherId, PublisherState::new)
-                    .update(entry.getTimestamp(), entry.getSequenceNumber());
+            state.update(entry.getTimestamp(), entry.getSequenceNumber());
+        } else if (templateId == MessageTypes.POSITION_REQUEST) {
+            // It arrives in order with the entries: everything the engine published before
+            // asking has been written above, and it publishes nothing more until answered
+            onPositionRequest(PositionRequestCodec.decodePublisherId(buffer, offset),
+                    PositionRequestCodec.decodeRequestId(buffer, offset));
         } else {
             log.warn("Unknown template ID on data channel: {}", templateId);
         }
+    }
+
+    private void onPositionRequest(long publisherId, long requestId) {
+        int engine = engineIndex(publisherId);
+        if (engine < 0) {
+            log.warn("Position request from publisherId={} which is not a configured engine: cannot answer", publisherId);
+            return;
+        }
+        pendingPositionRequestIds[engine] = requestId;   // a later request replaces an unanswered one
+        nudgeNeeded[engine] = false;
+        // From here on in the data stream the engine sends only what follows the answer
+        publishers.computeIfAbsent(publisherId, PublisherState::new).synced = true;
+    }
+
+    /** Index of the configured engine with this publisher id, or -1. */
+    private int engineIndex(long publisherId) {
+        List<AeronRemoteStoreConfig.EngineConfig> engines = config.getEngines();
+        for (int i = 0; i < engines.size() && i < pendingPositionRequestIds.length; i++) {
+            if (engines.get(i).getPublisherId() == publisherId) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void refuse(long publisherId) {
+        if (entriesRefused++ % 10_000 == 0) {
+            log.info("Not taking entries from publisherId={} until it asks for positions ({} refused so far)",
+                    publisherId, entriesRefused);
+        }
+        int engine = engineIndex(publisherId);
+        if (engine >= 0) {
+            nudgeNeeded[engine] = true;
+        }
+    }
+
+    /** Tell engines whose entries are being refused to ask for positions, at most once a second each. */
+    private int sendNudges() {
+        int sent = 0;
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < nudgeNeeded.length; i++) {
+            if (!nudgeNeeded[i] || now - lastNudgeMs[i] < 1_000) {
+                continue;
+            }
+            Publication replayPub = replayPublications.get(i);
+            if (!replayPub.isConnected()) {
+                continue;
+            }
+            long publisherId = config.getEngines().get(i).getPublisherId();
+            int length = CatchUpRequestCodec.encode(positionBuffer, 0, publisherId, 0, List.of());
+            if (replayPub.offer(positionBuffer, 0, length) > 0) {
+                lastNudgeMs[i] = now;
+                sent++;
+            }
+        }
+        return sent;
+    }
+
+    /** Entries not taken because their engine had not asked for positions yet. */
+    public long getEntriesRefused() {
+        return entriesRefused;
+    }
+
+    /**
+     * Answer the pending position requests whose engine can be reached: for each of the
+     * engine's streams, the number of entries held. Counted when the answer is sent; the
+     * engine sends nothing between asking and being answered, so that is what was held
+     * when it asked.
+     */
+    private int answerPositionRequests() {
+        int answered = 0;
+        for (int i = 0; i < pendingPositionRequestIds.length; i++) {
+            long requestId = pendingPositionRequestIds[i];
+            if (requestId == 0) {
+                continue;
+            }
+            Publication replayPub = replayPublications.get(i);
+            if (!replayPub.isConnected()) {
+                continue;
+            }
+            long publisherId = config.getEngines().get(i).getPublisherId();
+            String prefix = "pub~" + publisherId + "~";
+            Map<String, Long> counts = new java.util.LinkedHashMap<>();
+            for (String streamName : store.getStreamNames()) {
+                if (streamName.startsWith(prefix)) {
+                    counts.put(streamName.substring(prefix.length()), store.getEntryCount(streamName));
+                }
+            }
+            int length = PositionResponseCodec.encode(positionBuffer, 0, publisherId, requestId, counts);
+            if (replayPub.offer(positionBuffer, 0, length) > 0) {
+                pendingPositionRequestIds[i] = 0;
+                answered++;
+                log.info("Positions sent to engine {} (publisherId={}, request {}): {}",
+                        config.getEngines().get(i).getName(), publisherId, requestId, counts);
+            }
+        }
+        return answered;
     }
 
     private void onControlFragment(DirectBuffer buffer, int offset, int length,
@@ -259,6 +385,10 @@ public class AeronRemoteStore implements Component, Runnable {
                     engine.getName(), engine.getPublisherId(), engine.getReplayChannel());
         }
 
+        pendingPositionRequestIds = new long[replayPublications.size()];
+        lastNudgeMs = new long[replayPublications.size()];
+        nudgeNeeded = new boolean[replayPublications.size()];
+        publishers.clear();   // nobody has asked for positions in this run yet
         idleStrategy = createIdleStrategy();
     }
 
@@ -327,26 +457,11 @@ public class AeronRemoteStore implements Component, Runnable {
             long publisherId = engine.getPublisherId();
             String prefix = "pub~" + publisherId + "~";
 
-            // Scan local Chronicle for streams belonging to this publisher
+            // No positions: this only tells an engine that did not notice the store going
+            // away to stop publishing and ask what the store holds (a position request). An
+            // engine that connects afresh asks without being told.
             List<CatchUpRequestCodec.StreamPosition> positions = new ArrayList<>();
             long latestTimestamp = 0;
-
-            for (String streamName : store.getStreamNames()) {
-                if (streamName.startsWith(prefix)) {
-                    String originalName = streamName.substring(prefix.length());
-                    // Get the latest entry for this stream to find last seq#
-                    LogEntry lastInbound = store.getLatest(streamName, LogEntry.Direction.INBOUND);
-                    LogEntry lastOutbound = store.getLatest(streamName, LogEntry.Direction.OUTBOUND);
-                    int lastSeq = Math.max(
-                            lastInbound != null ? lastInbound.getSequenceNumber() : 0,
-                            lastOutbound != null ? lastOutbound.getSequenceNumber() : 0);
-                    long lastTs = Math.max(
-                            lastInbound != null ? lastInbound.getTimestamp() : 0,
-                            lastOutbound != null ? lastOutbound.getTimestamp() : 0);
-                    latestTimestamp = Math.max(latestTimestamp, lastTs);
-                    positions.add(new CatchUpRequestCodec.StreamPosition(originalName, lastSeq));
-                }
-            }
 
             int length = CatchUpRequestCodec.encode(requestBuffer, 0,
                     publisherId, latestTimestamp, positions);
@@ -405,6 +520,8 @@ public class AeronRemoteStore implements Component, Runnable {
         private long entriesReceived;
         private long lastTimestamp;
         private int lastSeqNum;
+        // Whether this publisher's entries are taken: see onDataFragment (polling thread only)
+        private boolean synced;
 
         public PublisherState(long publisherId) {
             this.publisherId = publisherId;

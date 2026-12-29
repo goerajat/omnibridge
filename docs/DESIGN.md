@@ -450,11 +450,30 @@ engine host                                              store host
 ```
 
 The write path stays local and fast: the entry goes to the local Chronicle store, is encoded
-and offered to Aeron, and the call returns without waiting for the remote side. Replication is
-asynchronous, so the remote store can trail the engine. Two mechanisms close gaps: a
-background thread replays the local store to a subscriber that connects or reconnects
-(catch-up), and an engine that starts with an empty local store asks the remote store to
-replay its streams (recovery). Streams on the remote side are prefixed with a publisher id so
+and offered to Aeron if the remote store is *live*, and the call returns without waiting for
+the remote side. Replication is asynchronous, so the remote store can trail the engine.
+
+**Catch-up by entry count.** The remote store's copy of a stream is always the first *n*
+entries of the engine's journal, and catch-up keeps it so. A store that may be behind (the
+engine has just started, the connection came up, a publish failed on back pressure or no
+connection, or the store restarted) is taken out of live: nothing is published to it. The
+engine's catch-up thread sends a position request on the data stream, behind everything
+published before; the store answers on the replay stream with the number of entries it holds
+per stream; the engine sends each stream's journal from that entry on, stops the writer for
+an instant to send the last few, and turns live back on. Counts, not sequence numbers,
+because a session's two directions are at different numbers and the numbers start again at a
+reset. A store takes no entries from a configured engine until that engine has asked for
+positions in the store's current run, and tells it to ask (CATCH_UP_REQUEST): an engine that
+did not notice the store restarting would otherwise leave a hole. Restarting either side
+therefore neither repeats nor skips entries. Engine and store must run the same version of
+this exchange: an engine waits, unpublished, for a store that does not answer.
+
+The write path's part of this is two flag writes around each write (`writing`) and a read of
+the subscriber's live flag; the hand-over between the writing thread and the catch-up thread
+uses those flags, not a lock.
+
+An engine that starts with an empty local store asks the remote store to replay its streams
+(recovery). Streams on the remote side are prefixed with a publisher id so
 several engines can share one store. `StoreValidator` compares a local and a remote store
 entry by entry, and `scripts/test/run-aeron-replication-test.sh` runs that check end to end.
 
@@ -664,6 +683,11 @@ described above.
   modules have no `src/test` and are covered only through the simulator and samples.
 - **Aeron replication is asynchronous.** An engine host lost before its entries were published
   loses them from the remote store.
+- **Aeron catch-up assumes one journal per publisher id.** If an engine's local journal is
+  wiped while the store keeps its copy, the store holds more than the engine and nothing is
+  sent until the engine has written past that count; the engine logs it and should recover
+  from the store first. Two threads poll the engine's replay subscription (catch-up, and
+  `ReplayClient` during a recovery), which Aeron does not support concurrently.
 
 **Documentation notes**
 

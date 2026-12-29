@@ -17,6 +17,8 @@ public final class MessageTypes {
     public static final int HEARTBEAT = 7;
     public static final int ACK = 8;
     public static final int CATCH_UP_REQUEST = 9;
+    public static final int POSITION_REQUEST = 10;
+    public static final int POSITION_RESPONSE = 11;
 
     // Aeron stream IDs
     public static final int DATA_STREAM_ID = 1;
