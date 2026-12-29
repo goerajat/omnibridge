@@ -16,9 +16,10 @@ import java.util.List;
 /**
  * Tests multiple execution report handling for a single order.
  *
- * <p>Submits an order and collects all execution reports (NEW, PARTIAL_FILL, TRADE, etc.)
- * to verify the initiator correctly queues and processes multi-report order lifecycle flows.
- * With the default acceptor (fill-rate=1.0), expects both NEW and TRADE reports.</p>
+ * <p>Sends an order the acceptor fills in two parts (symbol PARTIAL*) and requires exactly
+ * three reports for it, in this order: NEW; a partial fill of half the quantity
+ * (OrdStatus=PARTIALLY_FILLED, CumQty and LeavesQty half each); the fill of the rest
+ * (OrdStatus=FILLED, CumQty the whole quantity, LeavesQty 0). The three share one OrderID.</p>
  */
 public class PartialFillTest implements ReferenceTest {
 
@@ -43,7 +44,7 @@ public class PartialFillTest implements ReferenceTest {
             initiator.clearExecutionReports();
 
             // Send a limit order
-            String symbol = "AMZN";
+            String symbol = "PARTIAL-AMZN";
             char side = Side.BUY;
             double quantity = 200;
             double price = 185.00;
@@ -52,54 +53,39 @@ public class PartialFillTest implements ReferenceTest {
             String clOrdId = initiator.sendNewOrderSingle(symbol, side, quantity, OrdType.LIMIT, price);
             context.assertNotNull(clOrdId, "ClOrdID should not be null");
 
-            // Collect all execution reports within a window
-            List<Character> execTypes = new ArrayList<>();
-            long deadline = System.currentTimeMillis() + 10000;
+            ExecutionReport ack = context.waitForExecutionReport(initiator, clOrdId, 10000);
+            context.assertNotNull(ack, "Should receive the acknowledgement");
+            context.assertEquals(ExecType.NEW, ack.getChar(ExecType.FIELD), "ExecType of report 1");
+            context.assertEquals(OrdStatus.NEW, ack.getChar(OrdStatus.FIELD), "OrdStatus of report 1");
+            context.assertEquals(0.0, ack.getDouble(CumQty.FIELD), "CumQty of report 1");
+            String orderId = ack.getString(OrderID.FIELD);
 
-            while (System.currentTimeMillis() < deadline) {
-                ExecutionReport report = initiator.pollExecutionReport(1000);
-                if (report == null) {
-                    break; // No more reports
-                }
+            ExecutionReport first = context.waitForExecutionReport(initiator, clOrdId, 10000);
+            context.assertNotNull(first, "Should receive the partial fill");
+            context.log("Report 2: ExecType=" + first.getChar(ExecType.FIELD)
+                    + ", OrdStatus=" + first.getChar(OrdStatus.FIELD));
+            context.assertEquals(OrdStatus.PARTIALLY_FILLED, first.getChar(OrdStatus.FIELD), "OrdStatus of report 2");
+            context.assertEquals(quantity / 2, first.getDouble(LastQty.FIELD), "LastQty of report 2");
+            context.assertEquals(quantity / 2, first.getDouble(CumQty.FIELD), "CumQty of report 2");
+            context.assertEquals(quantity / 2, first.getDouble(LeavesQty.FIELD), "LeavesQty of report 2");
+            context.assertEquals(price, first.getDouble(LastPx.FIELD), "LastPx of report 2");
+            context.assertEquals(orderId, first.getString(OrderID.FIELD), "OrderID of report 2");
 
-                char execType = report.getChar(ExecType.FIELD);
-                String reportClOrdId = report.getString(ClOrdID.FIELD);
-                execTypes.add(execType);
-                context.log("Report " + execTypes.size() + ": ExecType=" + execType +
-                        ", ClOrdID=" + reportClOrdId);
+            ExecutionReport second = context.waitForExecutionReport(initiator, clOrdId, 10000);
+            context.assertNotNull(second, "Should receive the final fill");
+            context.log("Report 3: ExecType=" + second.getChar(ExecType.FIELD)
+                    + ", OrdStatus=" + second.getChar(OrdStatus.FIELD));
+            context.assertEquals(OrdStatus.FILLED, second.getChar(OrdStatus.FIELD), "OrdStatus of report 3");
+            context.assertEquals(quantity / 2, second.getDouble(LastQty.FIELD), "LastQty of report 3");
+            context.assertEquals(quantity, second.getDouble(CumQty.FIELD), "CumQty of report 3");
+            context.assertEquals(0.0, second.getDouble(LeavesQty.FIELD), "LeavesQty of report 3");
+            context.assertEquals(orderId, second.getString(OrderID.FIELD), "OrderID of report 3");
 
-                // If we got a terminal state, stop waiting
-                if (execType == ExecType.TRADE || execType == ExecType.REJECTED ||
-                        execType == ExecType.CANCELED) {
-                    // Brief pause to catch any trailing reports
-                    ExecutionReport trailing = initiator.pollExecutionReport(500);
-                    if (trailing != null) {
-                        execTypes.add(trailing.getChar(ExecType.FIELD));
-                    }
-                    break;
-                }
-            }
-
-            context.assertTrue(!execTypes.isEmpty(), "Should receive at least one execution report");
-
-            // With default fill-rate=1.0, expect both NEW and TRADE
-            boolean hasNew = execTypes.contains(ExecType.NEW) || execTypes.contains(ExecType.PENDING_NEW);
-            boolean hasFill = execTypes.contains(ExecType.TRADE);
-            boolean hasPartial = execTypes.contains(ExecType.PARTIAL_FILL);
-
-            StringBuilder summary = new StringBuilder();
-            summary.append("Received ").append(execTypes.size()).append(" report(s): ");
-            for (int i = 0; i < execTypes.size(); i++) {
-                if (i > 0) summary.append(" -> ");
-                summary.append(execTypes.get(i));
-            }
-
-            if (hasPartial) {
-                summary.append(" [partial fill detected]");
-            }
+            ExecutionReport fourth = context.waitForExecutionReport(initiator, clOrdId, 500);
+            context.assertTrue(fourth == null, "A filled order should get no further report");
 
             return TestResult.builder(getName())
-                    .passed(summary.toString())
+                    .passed("NEW, partial fill of " + (int) (quantity / 2) + ", fill of the rest, in order")
                     .startTime(startTime)
                     .build();
 

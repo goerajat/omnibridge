@@ -27,7 +27,7 @@ public class SampleAcceptor extends ApplicationBase {
     @Option(names = {"-c", "--config"}, description = "Configuration file(s)", split = ",")
     private List<String> configFiles = new ArrayList<>();
 
-    @Option(names = {"--fill-rate"}, description = "Probability of immediate fill (0.0-1.0)", defaultValue = "0.8")
+    @Option(names = {"--fill-rate"}, description = "Probability of a fill for symbols other than NOFILL* (never filled) and PARTIAL* (filled in two parts), 0.0-1.0", defaultValue = "1.0")
     private double fillRate;
 
     @Option(names = {"--latency"}, description = "Enable latency mode (reduced logging)", defaultValue = "false")

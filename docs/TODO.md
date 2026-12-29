@@ -97,8 +97,11 @@ From `docs/DESIGN.md` section 13.
       ExecutionReport for a zero-quantity order, `CancelRejectTest` an OrderCancelReject for a
       cancel and a replace of an unknown order, `MaxMessageSizeTest` the acknowledgement of
       the large order and of the one after it. The sample acceptor gained the two rejections.
-- [ ] The sample acceptor still cancels an order it has already filled; it only rejects a
-      cancel or replace of an order it never received.
+- [x] The sample acceptor's fills depend on the symbol, not on a random draw (`NOFILL*`
+      rests, `PARTIAL*` is filled in two halves, anything else in one), and `OrderCancelTest`,
+      `OrderModifyTest` and `PartialFillTest` each assert one outcome.
+- [ ] The sample acceptor sends ExecType 1 and 2 for fills on every FIX version; 4.4 and
+      later use F (Trade) with OrdStatus 1 or 2. QuickFIX/J accepts both.
 - [ ] The exchange simulator ignores application message types it does not support; the
       sample acceptor answers them with a BusinessMessageReject.
 - [ ] Session fixes made for FIX (reconnection, duplicate logon) have no counterpart in

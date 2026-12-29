@@ -13,6 +13,10 @@ import java.time.Instant;
 
 /**
  * Tests order modification (cancel/replace).
+ *
+ * <p>Sends an order the acceptor leaves resting (symbol NOFILL*), requires a NEW report and
+ * nothing after it, replaces its quantity and price and requires an ExecutionReport for the
+ * replace's ClOrdID with ExecType=REPLACED carrying the new quantity and price.</p>
  */
 public class OrderModifyTest implements ReferenceTest {
 
@@ -40,7 +44,7 @@ public class OrderModifyTest implements ReferenceTest {
             initiator.clearExecutionReports();
 
             // Send initial order
-            String symbol = "GOOGL";
+            String symbol = "NOFILL-GOOGL";
             char side = Side.SELL;
             double originalQty = 50;
             double originalPrice = 140.00;
@@ -57,34 +61,12 @@ public class OrderModifyTest implements ReferenceTest {
             char ackExecType = ackReport.getChar(ExecType.FIELD);
             context.log("Received acknowledgment: ExecType=" + ackExecType);
 
-            // If already filled, skip modify test
-            if (ackExecType == ExecType.TRADE) {
-                context.log("Order already filled, skipping modify test");
-                return TestResult.builder(getName())
-                        .passed("Order was filled before modify could be sent")
-                        .startTime(startTime)
-                        .build();
-            }
+            context.assertEquals(ExecType.NEW, ackExecType, "ExecType of the first report");
 
-            // Small delay to allow any pending fills to arrive
-            Thread.sleep(100);
-
-            // Check if there's a fill report already in the queue
-            ExecutionReport possibleFill = initiator.pollExecutionReport(100);
-            if (possibleFill != null) {
-                char fillExecType = possibleFill.getChar(ExecType.FIELD);
-                context.log("Found additional report in queue: ExecType=" + fillExecType);
-                if (fillExecType == ExecType.TRADE) {
-                    context.log("Order was filled, skipping modify test");
-                    return TestResult.builder(getName())
-                            .passed("Order was filled before modify could be sent")
-                            .startTime(startTime)
-                            .build();
-                }
-            }
-
-            // Clear for next report
-            initiator.clearExecutionReports();
+            // A NOFILL order rests: nothing follows the acknowledgement
+            ExecutionReport unexpected = context.waitForExecutionReport(initiator, clOrdId, 500);
+            context.assertTrue(unexpected == null, "A NOFILL order should get no report after NEW, got ExecType="
+                    + (unexpected != null ? unexpected.getChar(ExecType.FIELD) : ' '));
 
             // Send cancel/replace to modify
             double newQty = 75;
@@ -103,11 +85,11 @@ public class OrderModifyTest implements ReferenceTest {
             char replaceExecType = replaceReport.getChar(ExecType.FIELD);
             context.log("Received replace response: ExecType=" + replaceExecType);
 
-            // Verify the replace was acknowledged
-            context.assertTrue(
-                    replaceExecType == ExecType.REPLACED ||
-                            replaceExecType == ExecType.NEW,
-                    "Order should be replaced");
+            context.assertEquals(ExecType.REPLACED, replaceExecType, "ExecType of the replace's report");
+            context.assertEquals(newQty, replaceReport.getDouble(OrderQty.FIELD), "OrderQty after the replace");
+            context.assertEquals(newQty, replaceReport.getDouble(LeavesQty.FIELD), "LeavesQty after the replace");
+            context.assertEquals(newPrice, replaceReport.getDouble(Price.FIELD), "Price after the replace");
+            context.assertEquals(0.0, replaceReport.getDouble(CumQty.FIELD), "CumQty of an unfilled order");
 
             return TestResult.builder(getName())
                     .passed("Order submitted and modified successfully")

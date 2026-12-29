@@ -13,6 +13,10 @@ import java.time.Instant;
 
 /**
  * Tests order cancellation.
+ *
+ * <p>Sends an order the acceptor leaves resting (symbol NOFILL*), requires a NEW report and
+ * nothing after it, cancels it and requires an ExecutionReport for the cancel's ClOrdID with
+ * ExecType=CANCELED, OrdStatus=CANCELED and LeavesQty=0.</p>
  */
 public class OrderCancelTest implements ReferenceTest {
 
@@ -40,7 +44,7 @@ public class OrderCancelTest implements ReferenceTest {
             initiator.clearExecutionReports();
 
             // Send a new order first
-            String symbol = "MSFT";
+            String symbol = "NOFILL-MSFT";
             char side = Side.BUY;
 
             context.log("Sending initial order...");
@@ -55,34 +59,12 @@ public class OrderCancelTest implements ReferenceTest {
             char ackExecType = ackReport.getChar(ExecType.FIELD);
             context.log("Received acknowledgment: ExecType=" + ackExecType);
 
-            // If already filled, skip cancel test
-            if (ackExecType == ExecType.TRADE) {
-                context.log("Order already filled, skipping cancel test");
-                return TestResult.builder(getName())
-                        .passed("Order was filled before cancel could be sent")
-                        .startTime(startTime)
-                        .build();
-            }
+            context.assertEquals(ExecType.NEW, ackExecType, "ExecType of the first report");
 
-            // Small delay to allow any pending fills to arrive
-            Thread.sleep(100);
-
-            // Check if there's a fill report already in the queue
-            ExecutionReport possibleFill = initiator.pollExecutionReport(100);
-            if (possibleFill != null) {
-                char fillExecType = possibleFill.getChar(ExecType.FIELD);
-                context.log("Found additional report in queue: ExecType=" + fillExecType);
-                if (fillExecType == ExecType.TRADE) {
-                    context.log("Order was filled, skipping cancel test");
-                    return TestResult.builder(getName())
-                            .passed("Order was filled before cancel could be sent")
-                            .startTime(startTime)
-                            .build();
-                }
-            }
-
-            // Clear for next report
-            initiator.clearExecutionReports();
+            // A NOFILL order rests: nothing follows the acknowledgement
+            ExecutionReport unexpected = context.waitForExecutionReport(initiator, clOrdId, 500);
+            context.assertTrue(unexpected == null, "A NOFILL order should get no report after NEW, got ExecType="
+                    + (unexpected != null ? unexpected.getChar(ExecType.FIELD) : ' '));
 
             // Send cancel request
             context.log("Sending cancel request for ClOrdID: " + clOrdId);
@@ -100,11 +82,10 @@ public class OrderCancelTest implements ReferenceTest {
             context.log("Received cancel response: ExecType=" + cancelExecType +
                     ", OrdStatus=" + cancelOrdStatus);
 
-            // Verify the cancel was acknowledged
-            context.assertTrue(
-                    cancelExecType == ExecType.CANCELED ||
-                            cancelOrdStatus == OrdStatus.CANCELED,
-                    "Order should be canceled");
+            context.assertEquals(ExecType.CANCELED, cancelExecType, "ExecType of the cancel's report");
+            context.assertEquals(OrdStatus.CANCELED, cancelOrdStatus, "OrdStatus of the cancel's report");
+            context.assertEquals(0.0, cancelReport.getDouble(LeavesQty.FIELD), "LeavesQty of a cancelled order");
+            context.assertEquals(symbol, cancelReport.getString(Symbol.FIELD), "Symbol of the cancel's report");
 
             return TestResult.builder(getName())
                     .passed("Order submitted and cancelled successfully")

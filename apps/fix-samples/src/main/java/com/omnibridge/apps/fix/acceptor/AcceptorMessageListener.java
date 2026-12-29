@@ -14,8 +14,18 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Message listener for the FIX acceptor (exchange simulator).
- * Handles incoming orders and sends execution reports.
+ * Message listener for the sample FIX acceptor: answers orders, cancels and replaces with
+ * execution reports so that an initiator, or a test, has a predictable counterparty.
+ *
+ * <p>What an accepted order gets after its NEW report depends on its symbol:</p>
+ * <ul>
+ *   <li>{@code NOFILL*}: nothing more; the order rests (to be cancelled or replaced);</li>
+ *   <li>{@code PARTIAL*}: a partial fill of half the quantity, then a fill of the rest;</li>
+ *   <li>any other symbol: one fill of the whole quantity, with probability {@code fillRate}
+ *       (1.0 by default, so always).</li>
+ * </ul>
+ * <p>It is not an order book: it keeps no quantities or states, and the exchange simulator
+ * is the place for order-lifecycle rules.</p>
  */
 public class AcceptorMessageListener implements MessageListener {
 
@@ -41,6 +51,11 @@ public class AcceptorMessageListener implements MessageListener {
     private static final char CXL_REJ_RESPONSE_TO_REPLACE = '2';
     private static final int MAX_KNOWN_ORDERS = 100_000;
 
+    /** Symbol prefix of an order that is acknowledged and never filled. */
+    public static final String NO_FILL_PREFIX = "NOFILL";
+    /** Symbol prefix of an order that is filled in two parts. */
+    public static final String PARTIAL_FILL_PREFIX = "PARTIAL";
+
     /**
      * The orders this acceptor has accepted, by session and ClOrdID, so that a cancel or a
      * replace of an order it never saw is answered with an OrderCancelReject. The most recent
@@ -58,13 +73,13 @@ public class AcceptorMessageListener implements MessageListener {
      * Create a message listener with default settings.
      */
     public AcceptorMessageListener() {
-        this(0.8, false);
+        this(1.0, false);
     }
 
     /**
      * Create a message listener with custom settings.
      *
-     * @param fillRate probability of immediate fill (0.0-1.0)
+     * @param fillRate probability of a fill for symbols without a rule of their own (0.0-1.0)
      * @param latencyMode if true, minimize logging and skip fill simulation
      */
     public AcceptorMessageListener(double fillRate, boolean latencyMode) {
@@ -155,12 +170,36 @@ public class AcceptorMessageListener implements MessageListener {
                 orderQty, 0, 0, price, 0, latencyMode ? null : "Order accepted");
 
         // In latency mode, skip fill simulation to minimize latency
-        if (!latencyMode && Math.random() < fillRate) {
-            double fillPrice = price > 0 ? price : 100.0;
+        if (latencyMode || startsWith(symbol, NO_FILL_PREFIX)) {
+            return;
+        }
+        double fillPrice = price > 0 ? price : 100.0;
+        if (startsWith(symbol, PARTIAL_FILL_PREFIX) && orderQty >= 2) {
+            int firstQty = orderQty / 2;
+            sendExecutionReport(session, clOrdId, orderId, symbol, side,
+                    FixTags.EXEC_TYPE_PARTIAL_FILL, FixTags.ORD_STATUS_PARTIALLY_FILLED,
+                    orderQty, firstQty, orderQty - firstQty, fillPrice, fillPrice, firstQty,
+                    "Order partially filled");
+            sendExecutionReport(session, clOrdId, orderId, symbol, side,
+                    FixTags.EXEC_TYPE_FILL, FixTags.ORD_STATUS_FILLED,
+                    orderQty, orderQty, 0, fillPrice, fillPrice, orderQty - firstQty, "Order filled");
+        } else if (fillRate >= 1.0 || Math.random() < fillRate) {
             sendExecutionReport(session, clOrdId, orderId, symbol, side,
                     FixTags.EXEC_TYPE_FILL, FixTags.ORD_STATUS_FILLED,
                     orderQty, orderQty, 0, fillPrice, fillPrice, "Order filled");
         }
+    }
+
+    private static boolean startsWith(CharSequence value, String prefix) {
+        if (value == null || value.length() < prefix.length()) {
+            return false;
+        }
+        for (int i = 0; i < prefix.length(); i++) {
+            if (value.charAt(i) != prefix.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void handleOrderCancel(FixSession session, IncomingFixMessage cancel) {
@@ -254,11 +293,22 @@ public class AcceptorMessageListener implements MessageListener {
         }
     }
 
-    /** OrderID is ORD + orderId and ExecID is EXEC + a counter, written without a String. */
     private void sendExecutionReport(FixSession session, CharSequence clOrdId, long orderId,
                                      CharSequence symbol, char side, char execType, char ordStatus,
                                      double orderQty, double cumQty, double leavesQty,
                                      double price, double avgPx, String text) {
+        sendExecutionReport(session, clOrdId, orderId, symbol, side, execType, ordStatus,
+                orderQty, cumQty, leavesQty, price, avgPx, cumQty, text);
+    }
+
+    /**
+     * OrderID is ORD + orderId and ExecID is EXEC + a counter, written without a String.
+     * {@code lastQty} is the quantity of this report's fill, 0 for a report that is not a fill.
+     */
+    private void sendExecutionReport(FixSession session, CharSequence clOrdId, long orderId,
+                                     CharSequence symbol, char side, char execType, char ordStatus,
+                                     double orderQty, double cumQty, double leavesQty,
+                                     double price, double avgPx, double lastQty, String text) {
         try {
             RingBufferOutgoingMessage execReport = session.tryClaimMessage(FixTags.MsgTypes.ExecutionReport);
             if (execReport == null) {
@@ -285,8 +335,8 @@ public class AcceptorMessageListener implements MessageListener {
                 execReport.setField(FixTags.Price, price, 2);
             }
 
-            if (cumQty > 0) {
-                execReport.setField(FixTags.LastQty, (int) cumQty);
+            if (lastQty > 0) {
+                execReport.setField(FixTags.LastQty, (int) lastQty);
                 execReport.setField(FixTags.LastPx, avgPx, 2);
             }
 

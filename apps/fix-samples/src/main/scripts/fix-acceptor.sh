@@ -7,7 +7,7 @@
 #   -s, --sender <id>       SenderCompID (default: EXCHANGE)
 #   -t, --target <id>       TargetCompID (default: CLIENT)
 #   --heartbeat <seconds>   Heartbeat interval (default: 30)
-#   --fill-rate <rate>      Fill probability 0.0-1.0 (default: 0.8)
+#   --fill-rate <rate>      Fill probability 0.0-1.0 for symbols other than NOFILL*/PARTIAL* (default: 1.0)
 #   --latency               Enable latency mode (minimal logging)
 
 set -e

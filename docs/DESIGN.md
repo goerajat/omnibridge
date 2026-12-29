@@ -701,9 +701,13 @@ described above.
   caller.
 - **The exchange simulator ignores unsupported application message types.** The sample
   acceptor answers them with a BusinessMessageReject.
-- **The sample acceptor keeps little order state.** It rejects a non-positive OrderQty and a
-  cancel or replace of an order it never received (OrderCancelReject, unknown order), but it
-  still cancels an order it has already filled.
+- **The sample acceptor is a test counterparty, not an order book.** What it answers is
+  fixed by the order: a non-positive OrderQty is rejected, a `NOFILL*` symbol rests, a
+  `PARTIAL*` symbol is filled in two halves, any other symbol in one (`--fill-rate`, 1.0 by
+  default, makes that last case random), and a cancel or replace of an order it never
+  received gets an OrderCancelReject. It keeps no quantities or states, so it still cancels
+  an order it has filled; order-lifecycle rules belong to the exchange simulator. Its fills
+  carry ExecType 1 and 2 on every FIX version, where 4.4 and later use F (Trade).
 
 **Documentation notes**
 
