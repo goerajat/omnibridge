@@ -8,10 +8,10 @@ Time-driven work runs today on threads other than the event loop, by polling onc
 
 | Work | Where it runs now | Consequence |
 |------|-------------------|-------------|
-| FIX Heartbeat, TestRequest, TestRequest timeout | `FixEngine-Scheduler` thread, `checkHeartbeats()` every second | Up to 1 s late; a second thread reads and changes session state (`testRequestPending`, `lastSentTime`, state transitions) |
+| FIX Heartbeat, TestRequest, TestRequest timeout, repeat of an unanswered ResendRequest | `FixEngine-Scheduler` thread, `checkHeartbeats()` every second | Up to 1 s late; a second thread reads and changes session state (`testRequestPending`, `lastSentTime`, state transitions) |
 | FIX start/end times, end-of-day | Same thread, every second and every minute | As above |
 | Named schedules | `SessionScheduler` thread, fixed interval | Listeners (connect, disconnect, reset) run off the loop |
-| Reconnect | Not implemented: `reconnect-interval` and `max-reconnect-attempts` are read from config and never used | A dropped initiator reconnects only through a schedule check |
+| Reconnect | Same thread, `checkReconnects()` every second: a dropped FIX initiator is reconnected after `reconnect-interval`, at most `max-reconnect-attempts` times in a row | Up to 1 s late; decided off the loop. OUCH and SBE initiators do not reconnect |
 | iLink 3 and Optiq heartbeats | `sendHeartbeats()` exists, nothing calls it | Never sent on our initiative |
 | Logon, logout and connect timeouts | None | A peer that never answers leaves the session waiting |
 
@@ -123,7 +123,8 @@ All armed and handled on the loop, per session:
 | Logon timeout | Logon sent | Disconnect |
 | Logout timeout | Logout sent | Disconnect |
 
-This gives `reconnect-interval` and `max-reconnect-attempts` an implementation. An optional
+This moves the reconnect that `FixEngine.checkReconnects` does on the scheduler today onto the
+loop, with the same `reconnect-interval` and `max-reconnect-attempts` rules. An optional
 backoff multiplier can be added to the session config later without changing the mechanism.
 
 ### 2.6 Session schedules and end-of-day
@@ -177,8 +178,8 @@ is safe to ship on its own.
 | Phase | Work | Verification |
 |------:|------|--------------|
 | 1 | `TimerService` and `TimerHandler` in `config`; `EventLoopTimerService` in `network`; `NetworkEventLoop.timers()`; clock from `ClockProvider`; poll timeout capped by the next deadline; metrics. No consumers yet. | Unit tests with `ControllableClock` over the fake transport: fire order, cancel, re-arm from a callback, expiration limit, exception in a callback, blocking-mode timeout, no allocation per iteration or per re-arm. Latency A/B (local and AWS) against the previous jar to confirm no change. |
-| 2 | FIX heartbeat, TestRequest and its timeout on the lazy timer; logon and logout timeouts. `fix-engine.timers = loop` (default) or `scheduler` kept for one release as a fallback. | `HeartbeatTest`, `HeartbeatTimeoutTest`, `TestRequestTest`, `ZeroHeartbeatIntervalTest`, `LogoutAcknowledgmentTest`; new unit tests that advance the clock and assert exact send times; reference suite against QuickFIX/J. |
-| 3 | Connect timeout and reconnect with attempt limit for FIX initiators. | `MaxReconnectAttemptsTest`, `MultipleReconnectTest`, `ConcurrentReconnectTest`; new unit tests for interval, limit and reset on logon. |
+| 2 | FIX heartbeat, TestRequest and its timeout on the lazy timer; the repeat of an unanswered ResendRequest; logon and logout timeouts. `fix-engine.timers = loop` (default) or `scheduler` kept for one release as a fallback. | `HeartbeatTest`, `HeartbeatTimeoutTest`, `TestRequestTest`, `ZeroHeartbeatIntervalTest`, `LogoutAcknowledgmentTest`; new unit tests that advance the clock and assert exact send times; reference suite against QuickFIX/J. |
+| 3 | Connect timeout for FIX initiators; their reconnect (interval and attempt limit, on the scheduler today) moved to loop timers. | `MaxReconnectAttemptsTest`, `AutoReconnectTest`, `MultipleReconnectTest`, `ConcurrentReconnectTest`, `FixEngineReconnectTest`; new unit tests for the connect timeout. |
 | 4 | `SessionScheduler` and FIX start/end/end-of-day on timers; remove `FixEngine-Scheduler`; admin enable/disable routed through `execute()`. | `SchedulerTester`, scheduler unit tests with a controllable clock including a daylight-saving transition and a wall-clock step. |
 | 5 | SBE keep-alive timers (iLink 3, Optiq, Pillar); reconnect for OUCH and SBE initiators. | New unit tests per protocol; simulator sessions stay established past the keep-alive interval. |
 | 6 | Remove the `scheduler` fallback; update `docs/PROTOCOL_ARCHITECTURE.md` (4.3, 5.3) and `docs/DESIGN.md` (5.1, 8, 10); record the latency run in `docs/latency-baseline.md`. | Full CI; AWS latency run appended to `docs/latency-history.jsonl`. |

@@ -287,7 +287,9 @@ admin {
 ./scripts/test/run-reference-test.sh HeartbeatTest,NewOrderTest
 ```
 
-Available: `HeartbeatTest`, `SequenceNumberTest`, `NewOrderTest`, `MarketOrderTest`, `SellOrderTest`, `OrderCancelTest`, `OrderModifyTest`, `OrderRejectTest`, `OrderStatusRequestTest`, `CancelRejectTest`, `TimeInForceTest`, `PartialFillTest`, `FillDelayTest`, `MultipleOrdersTest`, `Fix42LogonTest`, `Fix50LogonTest`, `MaxMessageSizeTest`, `LogonLogoutTest`
+32 tests, run once per FIX version (4.4, 4.2, 5.0 SP2). Order tests such as `NewOrderTest`, `OrderCancelTest`, `OrderModifyTest`, `OrderRejectTest`, `CancelRejectTest` and `PartialFillTest`; session-level tests such as `ResendFromEngineTest`, `EngineRequestsResendTest`, `SequenceTooLowTest`, `ReconnectWithoutResetTest` and `DuplicateLogonTest`; `CLAUDE.md` has the full list.
+
+The sample acceptor answers by symbol, so each order test asserts one outcome: a `NOFILL*` order is acknowledged and rests, a `PARTIAL*` order is filled in two halves, any other symbol in one fill (`--fill-rate`, default 1.0). A non-positive OrderQty is rejected, and a cancel or replace of an unknown order gets an OrderCancelReject.
 
 ### Session Tests
 

@@ -121,13 +121,16 @@ interface. Lookups by sequence number must not scan the whole stream. Add a pico
 
 ```
 Add protocols/fix/engine. FixSession implements NetworkHandler: logon/logout, heartbeat and test
-request, gap detection and ResendRequest, resend from the LogStore with gap fills for admin
+request, gap detection and ResendRequest (one open-ended request per gap, repeated when it
+brings nothing for a heartbeat interval; a ResendRequest or Logout that arrives behind a gap is
+acted on without moving the expected number), resend from the LogStore with gap fills for admin
 messages (check the ordering against the FIX session spec), SequenceReset, rejects, CompID
 validation, reset options, sequence recovery from the journal. Assign MsgSeqNum in the channel's
 frame handler at drain time so wire order equals number order from any sending thread. Journal
 both directions on the loop thread. Cap bytes per read (configurable) so replies are not delayed
-behind a burst. FixEngine creates sessions from HOCON, manages initiators, reconnects, acceptors
-and several acceptor sessions on one port routed by the Logon's CompIDs. Add optional per-stage
+behind a burst. FixEngine creates sessions from HOCON, manages initiators, reconnects them
+(interval and attempt limit), runs acceptors and several acceptor sessions on one port routed by
+the Logon's CompIDs, and refuses a Logon for a session that already has a connection. Add optional per-stage
 nanosecond timing for send and receive.
 ```
 
@@ -135,7 +138,9 @@ nanosecond timing for send and receive.
 
 ```
 Add apps/common with an ApplicationBase (config-driven, pre/post initialize and start hooks) and
-apps/fix-samples with an acceptor and an initiator. Add a latency mode: warm up, then send
+apps/fix-samples with an acceptor and an initiator. The acceptor is a test counterparty, not an
+order book: it answers by symbol (NOFILL* rests, PARTIAL* is filled in two halves, anything else
+in one), rejects a non-positive quantity and a cancel or replace of an unknown order. Add a latency mode: warm up, then send
 NewOrderSingles at a fixed rate from the event loop's loop task and time each to its
 ExecutionReport with HdrHistogram, reporting percentiles from both the actual and the intended
 send time (coordinated-omission corrected), plus the stage-timing breakdown. Add
@@ -148,7 +153,9 @@ docs/latency-baseline.md before optimising anything.
 ```
 Add protocols/fix/reference-tester: QuickFIX/J as initiator and as acceptor against our engine,
 with named tests for logon, heartbeat, sequence numbers, orders, cancels, modifies, rejects,
-partial fills, FIX 4.2 and 5.0 logon and maximum message size. Add protocols/fix/session-tester:
+partial fills, FIX 4.2 and 5.0 logon and maximum message size, each asserting one outcome, and
+session-level tests on a session of their own (resend in both directions, sequence too low,
+reconnect without reset, SequenceReset, duplicate and unknown logon). Add protocols/fix/session-tester:
 our engine against the sample acceptor, covering gaps, resend, resets, reconnects, validation,
 backpressure and multi-session ports, with text, JSON and HTML reports. Add run scripts and run
 both suites in CI.
@@ -208,8 +215,10 @@ panels for the simulator. Package it with start/stop scripts.
 
 ```
 Add persistence-aeron: a LogStore that writes a local Chronicle store and publishes each entry
-over Aeron without waiting, a remote store process that journals what it receives, catch-up when
-a subscriber reconnects, and recovery of an empty local store from the remote. Add a validator
+over Aeron without waiting, a remote store process that journals what it receives, catch-up by
+entry count (the engine publishes live only to a store that holds its whole journal and replays
+the missing entries to one that reports fewer), and recovery of an empty local store from the
+remote. One thread at a time polls an Aeron subscription: recovery and catch-up share a lock. Add a validator
 that compares two stores entry by entry and a script that runs the FIX suites with replication on
 and then validates.
 ```

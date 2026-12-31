@@ -979,6 +979,17 @@ each logon). A disconnect or logout the application asked for clears the intent;
 disconnect the session decides on itself (protocol error, heartbeat timeout, the
 counterparty's Logout) does not.
 
+A session also has to recover messages it missed. FIX is the reference again
+(`FixSessionGapTest`): on a MsgSeqNum above the expected one `FixSession` sends one open-ended
+ResendRequest and drops what arrives ahead of the gap, since the peer's resend brings it back.
+Two messages are acted on although they are ahead of the gap, without moving the expected
+number: the peer's own ResendRequest is answered first (dropped, it would return only as a gap
+fill and the peer would wait for ever), and a Logout ends the session. The gap is open while
+the expected number has not passed the highest number seen; if it does not move for a
+heartbeat interval the request is sent again from the number then expected. A new protocol
+with sequenced recovery needs the same three rules: recovery requests are not queued behind
+the gap, a departure is honoured, and an unanswered request is repeated.
+
 ### 5.2 Session Class Structure
 
 ```java
@@ -2785,7 +2796,19 @@ public class HeartbeatTest extends SessionTest {
 
 ### 8.7 Reference Testing (QuickFIX/J)
 
-For FIX protocol, test against QuickFIX/J:
+For FIX protocol, test against QuickFIX/J (`protocols/fix/reference-tester`,
+`scripts/test/run-reference-test.sh`; the suite runs once per FIX version). Two conventions
+keep its tests exact:
+
+- **The counterparty answers by symbol.** The sample acceptor leaves a `NOFILL*` order
+  resting, fills a `PARTIAL*` order in two halves and any other in one, rejects a
+  non-positive OrderQty and answers a cancel or replace of an unknown order with an
+  OrderCancelReject. A test picks the symbol for the outcome it asserts, so it never has to
+  accept two outcomes.
+- **Session-level tests use a session of their own** (SenderCompID + "R"), so they can
+  change sequence numbers and disconnect without disturbing the shared session.
+
+The shape of a test:
 
 ```java
 public class ReferenceTest {
